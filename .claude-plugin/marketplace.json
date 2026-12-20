@@ -36,6 +36,11 @@
       "name": "worklog",
       "source": "./plugins/worklog",
       "description": "Book your working time per session: the wl command, a band above the prompt to switch or stop, activity stamps so a stop never bills idle time, and /worktime to turn the log, commits and your keystrokes into billable intervals"
+    },
+    {
+      "name": "ask-agy",
+      "source": "./plugins/ask-agy",
+      "description": "Ask agy (the Antigravity CLI) as a second, read-only mind: /ask-agy for a question, /workwith-agy to work a problem out in rounds, /reviewwith-agy for a review by two models; agy reads and answers, Claude verifies and makes the changes"
     }
   ]
 }

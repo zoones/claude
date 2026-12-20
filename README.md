@@ -10,6 +10,7 @@ A [Claude Code](https://claude.com/claude-code) plugin marketplace.
 | [`autostart`](plugins/autostart) | Runs the `AUTOSTART.md` of the directory Claude starts in as the session's first prompt, once you have trusted that file with `/autostart` |
 | [`live-log`](plugins/live-log) | Shows the output of Claude's long-running background Bash commands live in a pane beside the chat, including the log files they write to, and tells Claude to run long jobs that way |
 | [`worklog`](plugins/worklog) | Book your working time per session: the `wl` command, a band above the prompt to switch or stop, activity stamps so a stop never bills idle time, and `/worktime` to turn the log, commits and your keystrokes into billable intervals (clients and categories configured per user) |
+| [`ask-agy`](plugins/ask-agy) | Ask agy (the Antigravity CLI) as a second, read-only mind: `/ask-agy` for a question, `/workwith-agy` to work a problem out in rounds, `/reviewwith-agy` for a review by two models; agy reads and answers, Claude verifies and makes the changes |
 
 ## Install
 
@@ -22,6 +23,7 @@ Type at the prompt of a Claude Code terminal session:
 /plugin install autostart --marketplace https://gitlab.com/zoones.net/oss/claude.git
 /plugin install live-log --marketplace https://gitlab.com/zoones.net/oss/claude.git
 /plugin install worklog --marketplace https://gitlab.com/zoones.net/oss/claude.git
+/plugin install ask-agy --marketplace https://gitlab.com/zoones.net/oss/claude.git
 ```
 
 Answer `y` to add the marketplace, then pick a scope (user: all your sessions). The mod is active
@@ -52,6 +54,7 @@ claude plugin test plugins/autostart
 claude plugin test plugins/live-log
 claude plugin test plugins/worklog
 plugins/worklog/tests/wl.tests.sh
+plugins/ask-agy/tests/ask-agy.tests.sh
 ```
 
 To try a change before pushing, load the folder directly instead of the installed copy:

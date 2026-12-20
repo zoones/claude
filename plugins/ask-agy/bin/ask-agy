@@ -1,0 +1,121 @@
+#!/usr/bin/env bash
+# ask-agy — ask agy (the Antigravity CLI) for a second opinion, read-only.
+#
+#   ask-agy [--new] [--topic NAME] [--add-dir DIR]... [--] "question"
+#
+# Run it in the project directory agy should read. agy runs headless (-p) in plan mode, and plan
+# mode is what keeps it read-only: it denies file writes and shell commands. Without --mode plan,
+# headless agy writes files without asking (tested), so the flag must never be dropped. agy reads
+# only inside the project and the directories given with --add-dir (e.g. a scratchpad holding a
+# diff). The answer goes to stdout.
+# The conversation id is kept per project and topic (default "default"), so follow-up questions
+# continue the same agy conversation; --new starts a fresh one. A saved conversation agy no longer
+# knows is dropped and the question asked again in a fresh one. A transcript of every question and
+# answer is appended to a Markdown file next to it (ASK_AGY_STATE, default ~/.cache/ask-agy).
+set -uo pipefail
+
+usage() { echo "usage: ask-agy [--new] [--topic NAME] [--add-dir DIR]... [--] \"question\"" >&2; exit 2; }
+add_dir() {
+  [[ -d "${1:-}" ]] || { echo "ask-agy: --add-dir needs an existing directory" >&2; exit 2; }
+  dirs+=(--add-dir "$1")
+}
+
+new=0
+topic=default
+dirs=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --new) new=1; shift ;;
+    --topic) [[ $# -ge 2 ]] || usage; topic="$2"; shift 2 ;;
+    --topic=*) topic="${1#--topic=}"; shift ;;
+    --add-dir) [[ $# -ge 2 ]] || usage; add_dir "$2"; shift 2 ;;
+    --add-dir=*) add_dir "${1#--add-dir=}"; shift ;;
+    --) shift; break ;;
+    -*) echo "ask-agy: unknown option: $1" >&2; usage ;;
+    *) break ;;
+  esac
+done
+[[ "$topic" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "ask-agy: --topic takes letters, digits, . _ -" >&2; exit 2; }
+question="$*"
+[[ -n "$question" ]] || usage
+command -v agy >/dev/null || { echo "ask-agy: agy is not installed" >&2; exit 2; }
+command -v jq >/dev/null || { echo "ask-agy: jq is not installed" >&2; exit 2; }
+
+hash_of() {
+  if command -v shasum >/dev/null; then shasum
+  elif command -v sha1sum >/dev/null; then sha1sum
+  elif command -v sha256sum >/dev/null; then sha256sum
+  else return 1
+  fi
+}
+state="${ASK_AGY_STATE:-$HOME/.cache/ask-agy}"
+(umask 077 && mkdir -p "$state") || { echo "ask-agy: cannot create $state" >&2; exit 1; }
+project="$(pwd -P)"
+key="$(printf '%s' "$project" | hash_of | cut -c1-16)"
+[[ ${#key} -eq 16 ]] || { echo "ask-agy: needs shasum, sha1sum or sha256sum" >&2; exit 2; }
+convf="$state/$key.$topic.conv"
+logf="$state/$key.md"
+
+preamble="You are advising another coding agent (Claude Code), which makes all changes itself.
+Change NOTHING: do not create or edit files, not even a plan or an artifact, and do not run shell
+commands. Read files where you need to. Answer in text only, and give proposed changes as a diff.
+Say plainly where you disagree or see a risk. Answer in the language of the question."
+
+errf="$(mktemp "${TMPDIR:-/tmp}/ask-agy.XXXXXX")"
+trap 'rm -f "$errf"' EXIT
+
+ask() { # [conversation id] — sets raw, err, result
+  local args=(--mode plan --output-format stream-json --print-timeout 600s ${dirs[@]+"${dirs[@]}"})
+  [[ -n "${1:-}" ]] && args+=(--conversation "$1")
+  raw="$(agy "${args[@]}" -p "$preamble
+
+$question" 2>"$errf")"
+  err="$(cat "$errf")"
+  # One JSON object per line; anything else (log lines, even ones starting with "{") is skipped.
+  result="$(printf '%s\n' "$raw" | jq -Rc 'fromjson? | select(type == "object" and .event == "result") | .result' 2>/dev/null | tail -1)"
+}
+field() { jq -r "$1 // empty" <<<"$result" 2>/dev/null; }
+
+prev=""
+[[ $new -eq 0 && -s "$convf" ]] && prev="$(cat "$convf")"
+ask "$prev"
+
+note=""
+if [[ -n "$prev" && "$(field .status)" != "SUCCESS" ]] \
+  && grep -qiE 'conversation.*not found' <<<"$(field .error)"; then
+  rm -f "$convf"
+  note="[ask-agy] agy no longer knows conversation $prev; asked in a fresh one."
+  ask ""
+fi
+
+if [[ -z "$result" ]]; then
+  echo "ask-agy: agy returned no result. Its last output:" >&2
+  printf '%s\n%s\n' "$err" "$raw" | grep -v '^$' | tail -20 >&2
+  exit 1
+fi
+status="$(field .status)"
+if [[ "$status" != "SUCCESS" ]]; then
+  printf 'ask-agy: agy ended with status %s: %s\n' "${status:-?}" "$(field .error)" >&2
+  exit 1
+fi
+
+conv="$(field .conversation_id)"
+if [[ -n "$conv" ]]; then
+  tmpconv="$(mktemp "$state/.conv.XXXXXX")" && printf '%s\n' "$conv" >"$tmpconv" && mv -f "$tmpconv" "$convf"
+fi
+answer="$(field .response)"
+denied="$(jq -r '[.denied_actions[]? | (.display_name // .action // "unknown")] | unique | join(", ")' <<<"$result")"
+
+entry="$(printf '\n## %s · %s · %s\n\n**Question:**\n\n%s\n\n**agy:**\n\n%s\n' \
+  "$(date '+%Y-%m-%d %H:%M')" "$topic" "${conv:-?}" "$question" "$answer")"
+[[ -n "$denied" ]] && entry+="$(printf '\n\n_Denied actions: %s_' "$denied")"
+printf '%s\n' "$entry" >>"$logf"
+
+[[ -n "$note" ]] && printf '%s\n\n' "$note"
+printf '%s\n' "$answer"
+if [[ -n "$denied" ]]; then
+  printf '\n[ask-agy] agy tried something that was denied (%s). A denial ends its turn, so the answer may be cut short: ask again, narrower, for text only.\n' "$denied"
+fi
+[[ -z "$answer" ]] && printf '[ask-agy] empty answer\n'
+printf '\n[ask-agy] conversation %s · transcript %s\n' "$conv" "$logf"
+exit 0

@@ -1,0 +1,8 @@
+{
+  "name": "ask-agy",
+  "version": "0.1.0",
+  "author": { "name": "Mario Ivankovits", "email": "mario.ivankovits@zoones.net" },
+  "license": "MIT",
+  "repository": "https://gitlab.com/zoones.net/oss/claude",
+  "description": "Ask agy (the Antigravity CLI) as a second, read-only mind: /ask-agy for a question, /workwith-agy to work a problem out in rounds, /reviewwith-agy for a review by two models; agy reads and answers, Claude verifies and makes the changes"
+}
