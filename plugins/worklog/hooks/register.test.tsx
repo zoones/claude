@@ -260,15 +260,15 @@ test('picking a project asks first; "Zeit umbuchen" amends the running entry', O
   await ui.unmount()
 })
 
-test('"Ab jetzt fortsetzen" opens a new interval in the picked project with the same comment', OPTIONS, async ($, on) => {
-  const { calls } = host(on, `${TODAY}T08:00:00+0200|${TAG}|OWN|mod tooling`)
+test('"Ab jetzt fortsetzen" opens a new interval in the picked project with the same comment, its ticket included', OPTIONS, async ($, on) => {
+  const { calls } = host(on, `${TODAY}T08:00:00+0200|${TAG}|OWN|[#T-9] mod tooling`)
   await start($)
   const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
   await ui.press({ key: 'category' })
   await ui.press({ key: 'pick-CLIENTS+OWN' })
   expect(await ui.find({ key: 'continue' })).toMatchObject({ props: { hotkey: 'f' } })
   await ui.press({ key: 'continue' })
-  expect(wlCalls(calls)).toEqual([['CLIENTS+OWN', 'mod tooling']])
+  expect(wlCalls(calls)).toEqual([['CLIENTS+OWN', '[#T-9] mod tooling']])
   expect(await ui.find({ type: 'Button', key: 'category' })).toMatchObject({ text: 'Clients + own ▾' })
   await ui.unmount()
 })

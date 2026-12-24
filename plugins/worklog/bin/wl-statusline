@@ -30,7 +30,7 @@ since=$(printf '%s' "$last" | cut -d'|' -f1 | cut -dT -f2 | cut -d: -f1-2)
 if [ "$cat" = "STOP" ]; then
   printf '⏱ WL: \033[33m⏸ stopped %s\033[0m' "$since"
 else
-  # The activity type as one letter: "STB-C" for a stated one, "STB-D" for the configured default.
+  # The activity type as one letter: "ACME-C" for a stated one, "ACME-D" for the configured default.
   # Without activityTypes in the configuration there is no type to show.
   if [[ "$cat" == */* ]]; then
     cat="${cat%/*}-${cat##*/}"

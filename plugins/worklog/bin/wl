@@ -12,6 +12,7 @@
 #
 # Line format: ISO_TIMESTAMP|SESSION|CATEGORY|comment  (legacy 3-field lines have no session).
 # CATEGORY is either a category or an explicit share split (`ACME=60,OWN=40`, `ACME,OWN`).
+# A ticket leads the comment as `[#T-123] order export`: every reader that shows the comment shows it too.
 # One more kind, under the pseudo-session `parallel`: FROM_ISO|parallel|PARALLEL|TO_ISO|SESSION|comment.
 #
 #   wl config                         categories, billing scopes and log in use
@@ -20,6 +21,7 @@
 #   wl stop [--now|--at|--ago]        close the current interval (break / end of day)
 #   wl amend [-N] [--at T] <cat> [comment]  rebook (and/or re-time) an entry already written
 #   wl <cat> --at T [comment]         an entry that started earlier (after this session's last one)
+#   wl <cat> --ticket T-123 [comment] work on a ticket (also with amend; `wl tickets` lists them)
 #   wl parallel --from T [--to T] [comment]  sessions open in that window share its time
 #   wl                                show today's entries
 #
@@ -219,8 +221,93 @@ normalizeShares() {
 }
 
 usage() {
-  echo "usage: wl [<category>|<scope>=<pct>,...|stop|amend|parallel|config|show|push|test|booked] [comment]   (categories: wl config)" >&2
+  echo "usage: wl [<category>|<scope>=<pct>,...|stop|amend|parallel|config|show|push|test|booked|tickets] [comment]   (categories: wl config)" >&2
   exit 2
+}
+
+# A ticket number as it is logged, or exit 1. Whether the ticket exists only the booking instance knows
+# (`wl tickets`); the shape is checked here so that `--ticket "order export"` does not become one.
+normalizeTicket() {
+  local ticket
+  ticket=$(printf '%s' "$1" | tr '[:lower:]' '[:upper:]')
+  ticket="${ticket#"#"}"
+  [[ "$ticket" =~ ^[A-Z0-9][A-Z0-9._/-]*$ && "$ticket" =~ [0-9] ]] || return 1
+  printf '%s' "$ticket"
+}
+
+# The ticket a logged comment leads with (`[#T-123] order export`), or nothing.
+TICKET_MARK='^\[#([^] ]+)\] ?(.*)$'
+ticketOf() {
+  [[ "$1" =~ $TICKET_MARK ]] || return 0
+  printf '%s' "${BASH_REMATCH[1]}"
+}
+
+# withTicket <ticket or ''> <comment> — the comment led by exactly that ticket, whatever it led with before.
+withTicket() {
+  local text="$2"
+  [[ "$text" =~ $TICKET_MARK ]] && text="${BASH_REMATCH[2]}"
+  if [ -n "$1" ]; then
+    printf '[#%s]%s' "$1" "${text:+ $text}"
+  else
+    printf '%s' "$text"
+  fi
+}
+
+# Reads the options at the front of its arguments into atIso, ticket and noTicket; optionCount says how
+# many arguments they took. Called directly, never in $( ) — it sets variables and exits on a bad value.
+atIso=""
+ticket=""
+noTicket=""
+optionCount=0
+readOptions() {
+  optionCount=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --at)
+        [ $# -ge 2 ] || usage
+        atIso=$(atToIso "$2") || exit 2
+        ;;
+      --ticket)
+        [ $# -ge 2 ] || usage
+        ticket=$(normalizeTicket "$2") || {
+          echo "wl: --ticket wants a ticket number, got '$2' (wl tickets lists them)" >&2
+          exit 2
+        }
+        noTicket=""
+        ;;
+      --no-ticket)
+        ticket=""
+        noTicket=1
+        optionCount=$((optionCount + 1))
+        shift
+        continue
+        ;;
+      *)
+        # A mistyped flag must not end up as the comment; a comment that merely starts with one may.
+        if [[ "$1" =~ ^--[a-z-]+$ ]]; then
+          echo "wl: unknown option '$1' (see wl help)" >&2
+          exit 2
+        fi
+        return 0
+        ;;
+    esac
+    optionCount=$((optionCount + 2))
+    shift 2
+  done
+}
+
+# An option behind the comment would be logged as part of it — and a ticket lost that way shows only on
+# the invoice. A quoted comment is one argument, so it may name an option.
+refuseLateOptions() {
+  local arg
+  for arg in "$@"; do
+    case "$arg" in
+      --at|--ticket|--no-ticket)
+        echo "wl: $arg goes in front of the comment — nothing logged" >&2
+        exit 2
+        ;;
+    esac
+  done
 }
 
 case "${1:-show}" in
@@ -244,7 +331,12 @@ wl — worklog: declare the debitable scope of what you are working on RIGHT NOW
   wl test                        check URL, token and activity type with an empty push
   wl booked [FROM [TO]]          what Zoones already has for those days (YYYY-MM-DD, default today),
                                  by start day, hand entries included — [manual] vs [wl], billed, struck out
+  wl tickets                     the tickets in Zoones that are not done yet: number, company, status, subject
 
+  wl acme --ticket T-123 "export"
+                                 work on a ticket; the log line shows it as [#T-123] export
+  wl amend --ticket T-123        put this session's LAST entry on a ticket (--no-ticket takes it off);
+                                 rebooking or rewording an entry keeps its ticket
   wl amend acme                  rebook this session's LAST entry to ACME, keep its comment
   wl amend acme "new label"      ... and replace the comment as well
   wl amend -2 acme               rebook the entry before it (-N = N-th last of this session)
@@ -282,15 +374,17 @@ its highest-priority evidence.
 `push` sends a file of intervals to a Zoones instance — the /worktime synthesis, which
 weighs this log against commits, build logs and your own input. The log itself is never
 sent: it records moments, and "until the next line" is how invented hours happen. The
-file is a JSON list of {start, end, category | shares, [activityType], comment, source};
+file is a JSON list of {start, end, category | shares, [activityType], [ticketId], comment, source};
 `shares` maps a billing scope id to a percentage ({"ACME": 60, "OWN": 40}, null = even
 split) for an interval that does not follow a category. `activityType` (an id or alias of
 the instance, e.g. "CONSULTING") is given only for an interval that is not of the default
-kind ZOONES_ACTIVITY_TYPE. Safe to repeat — an interval already imported (same source +
-start) is recognised; a changed end, comment, split or stated activityType is written onto
-that entry ("updated") — over a hand edit too — unless it is struck out, its start was
-moved by hand or its period is settled. Without activityType a known entry keeps its own. Configuration is read from
-~/.wow/wl-test.env if that exists,
+kind ZOONES_ACTIVITY_TYPE. `ticketId` is the number of the ticket worked on — stated there,
+never as [#T-123] in the comment, which is invoice text; an unknown number refuses the whole
+file. Safe to repeat — an interval already imported (same source + start) is recognised; a
+changed end, comment, split or stated activityType or ticketId is written onto that entry
+("updated") — over a hand edit too — unless it is struck out, its start was moved by hand or
+its period is settled. Without activityType or ticketId a known entry keeps its own.
+Configuration is read from ~/.wow/wl-test.env if that exists,
 otherwise ~/.wow/wl.env (override the whole choice with WL_ENV_FILE, the directory
 with WL_ENV_DIR); anything already exported wins over the file. The TEST file wins on
 purpose — leaving it behind means the real instance gets nothing, which you notice,
@@ -306,6 +400,7 @@ the URL, the token (scope TIME_TRACKING) and the activity type, and books nothin
 `booked` lists your entries in Zoones whose interval starts within the given days — what /worktime
 reads before it proposes anything, so time you entered by hand is left alone rather than met as
 a clash after the push. It reads only your own entries; the token cannot see anyone else's.
+An entry on a ticket shows it like the log does: [#T-123] in front of its text.
 EOF
     exit 0
     ;;
@@ -498,7 +593,7 @@ EOF
     fi
     exit 0
     ;;
-  push|test|booked)
+  push|test|booked|tickets)
     # Hand a file of intervals — the /worktime synthesis — to a Zoones instance, which stores them as
     # work time entries. Idempotent: an interval already imported is recognised by source + start,
     # so sending the same file again changes nothing.
@@ -506,6 +601,7 @@ EOF
     # needs — URL, token, scope and activity type — while booking nothing.
     # `booked` reads back what is already recorded for a period, manual entries included, so a
     # synthesis can leave those hours alone instead of learning about them as clashes after the push.
+    # `tickets` reads what a log line or an interval may name as its ticket.
     mode="$1"
     intervalsFile="${2:-}"
     if [ "$mode" = booked ]; then
@@ -535,6 +631,12 @@ EOF
       python3 -c 'import json, sys; d = json.load(open(sys.argv[1], encoding="utf-8")); sys.exit(0 if isinstance(d, list) else 1)' \
         "$intervalsFile" 2>/dev/null || {
         echo "wl: $intervalsFile is not a JSON list of intervals" >&2
+        exit 2
+      }
+      # The comment is invoice text: the log's ticket mark copied into it would reach the customer.
+      python3 -c 'import json, sys; sys.exit(any(isinstance(i, dict) and str(i.get("comment") or "").lstrip().startswith("[#") for i in json.load(open(sys.argv[1], encoding="utf-8"))))' \
+        "$intervalsFile" || {
+        echo "wl: $intervalsFile: a comment starts with a ticket mark [#...] — state the number as ticketId instead" >&2
         exit 2
       }
     fi
@@ -577,8 +679,8 @@ EOF
     if [ -z "${ZOONES_API_TOKEN:-}" ]; then
       echo "wl: ZOONES_API_TOKEN is not set." >&2
       echo "    Mint one in Zoones: user menu -> API tokens, scope TIME_TRACKING." >&2
-      echo "    That scope reaches booking and reading back your own work time and nothing else, which is all this" >&2
-      echo "    command needs — a FULL token is refused here on purpose." >&2
+      echo "    That scope reaches booking and reading back your own work time and the list of open tickets, nothing" >&2
+      echo "    else — all this command needs. A FULL token is refused here on purpose." >&2
       exit 2
     fi
     # Always name the target. Two configurations exist for a reason, and "which instance did that
@@ -587,6 +689,7 @@ EOF
       push) verb="pushing to" ;;
       test) verb="testing" ;;
       booked) verb="reading $bookedFrom..$bookedTo from" ;;
+      tickets) verb="reading open tickets from" ;;
     esac
     if [ -n "$WL_ENV_FILE" ]; then
       echo "wl: $verb $ZOONES_URL as $ZOONES_ACTIVITY_TYPE (config: $WL_ENV_FILE)"
@@ -606,6 +709,13 @@ EOF
         --data-urlencode "from=${bookedFrom}T00:00:00" \
         --data-urlencode "to=${bookedUntil}T00:00:00" \
         "$ZOONES_URL/ng_api/workTimeManager/entries" < /dev/null) || {
+        echo "wl: cannot reach $ZOONES_URL" >&2
+        exit 1
+      }
+    elif [ "$mode" = tickets ]; then
+      response=$(curl -sS -w '\n%{http_code}' \
+        -H "Authorization: Bearer $ZOONES_API_TOKEN" \
+        "$ZOONES_URL/ng_api/workTimeManager/tickets" < /dev/null) || {
         echo "wl: cannot reach $ZOONES_URL" >&2
         exit 1
       }
@@ -629,18 +739,20 @@ EOF
 import json, os, sys
 raw, _, status = sys.stdin.read().rpartition("\n")
 if status in ("401", "403"):
-    sys.exit("wl: token refused (HTTP %s) — it needs scope TIME_TRACKING and must not be revoked or expired." % status)
+    # an instance without the ticket list refuses the narrow token there like on any other endpoint
+    sys.exit("wl: token refused (HTTP %s) — it needs scope TIME_TRACKING and must not be revoked or expired.%s" % (status,
+             " If wl test succeeds, this instance offers no ticket list." if os.environ["WL_MODE"] == "tickets" else ""))
 try:
     d = json.loads(raw)
 except ValueError:
     sys.exit("wl: unexpected answer from Zoones (HTTP %s): %s" % (status, raw[:300]))
 mode = os.environ["WL_MODE"]
-if mode == "booked":
+if mode in ("booked", "tickets"):
     if not isinstance(d, list):
         message = d.get("message", raw[:300]) if isinstance(d, dict) else raw[:300]
-        sys.exit("wl: reading entries failed (HTTP %s): %s" % (status, message))
+        sys.exit("wl: reading %s failed (HTTP %s): %s" % ("entries" if mode == "booked" else "tickets", status, message))
     if not d:
-        print("wl: nothing booked in that period")
+        print("wl: nothing booked in that period" if mode == "booked" else "wl: no open tickets")
         sys.exit(0)
     from datetime import datetime
     # The DTOs serialise with @JsonIdentityInfo: an object that appears a second time (the same
@@ -659,6 +771,16 @@ if mode == "booked":
     index(d)
     def ref(node):
         return byId.get(node, {}) if isinstance(node, str) else (node or {})
+    if mode == "tickets":
+        # A subject is whatever somebody wrote in a mail: one line, no control characters.
+        def line(text):
+            return "".join(c for c in " ".join((text or "").split()) if c.isprintable())
+        for t in d:
+            t = ref(t)
+            print("%-14s  %-24s  %-12s  %s%s" % (t.get("ticketId") or "?", line(ref(t.get("companyParty")).get("name")) or "-",
+                  line(ref(t.get("status")).get("name")) or "-", line(t.get("subject")), "  [internal]" if t.get("internal") else ""))
+        print("wl: %d open ticket%s" % (len(d), "" if len(d) == 1 else "s"))
+        sys.exit(0)
     total = 0.0
     for e in sorted(d, key=lambda e: e.get("workStart") or ""):
         start, end = e.get("workStart") or "", e.get("workEnd") or ""
@@ -686,8 +808,11 @@ if mode == "booked":
             flags.append("struck out")
         else:
             total += hours
+        # the same spelling as a log line, so a ticket and its text are found again
+        ticketId = ref(e.get("ticket")).get("ticketId")
+        text = " ".join(x for x in ("[#%s]" % ticketId if ticketId else "", e.get("comment") or "") if x)
         print("%s %s-%s %5.2fh  %-22s %s  [%s]" % (start[:10], start[11:16], end[11:16], hours,
-              ",".join(targets) or "-", e.get("comment") or "", ", ".join(flags)))
+              ",".join(targets) or "-", text, ", ".join(flags)))
     print("wl: %.2fh booked (struck-out entries not counted)" % total)
     sys.exit(0)
 if not isinstance(d, dict) or "created" not in d:
@@ -783,12 +908,8 @@ for s in skipped:
       back="${BASH_REMATCH[1]}"
       shift
     fi
-    atIso=""
-    if [ "${1:-}" = "--at" ]; then
-      [ $# -ge 2 ] || usage
-      atIso=$(atToIso "$2") || exit 2
-      shift 2
-    fi
+    readOptions "$@"
+    shift "$optionCount"
     CAT=""
     amendTarget=""
     if [ $# -ge 1 ]; then
@@ -796,7 +917,10 @@ for s in skipped:
       amendTarget="$1"
       CAT=$(normalizeTarget "$1") || usage
       shift
-    elif [ -z "$atIso" ]; then
+      readOptions "$@"
+      shift "$optionCount"
+      refuseLateOptions "$@"
+    elif [ -z "$atIso$ticket$noTicket" ]; then
       usage
     fi
     [ -s "$LOG" ] || { echo "wl: no worklog to amend ($LOG)" >&2; exit 1; }
@@ -815,10 +939,19 @@ for s in skipped:
     old=$(awk -v l="$lineNo" 'NR==l' "$LOG")
     # Comment omitted = keep the existing one; the comment itself may contain '|'.
     comment=$(printf '%s' "$old" | cut -d'|' -f4-)
-    [ $# -eq 0 ] || comment="$*"
-    # Category omitted (only with --at) = keep it — a STOP line stays a STOP.
+    # Category omitted (with --at or --ticket) = keep it — a STOP line stays a STOP.
     oldCat=$(printf '%s' "$old" | cut -d'|' -f3)
     [ -n "$CAT" ] || CAT="$oldCat"
+    if [ "$CAT" = STOP ] && [ -n "$ticket" ]; then
+      echo "wl: that entry is a stop, no work on a ticket (wl amend -N reaches an earlier one) — nothing changed" >&2
+      exit 2
+    fi
+    # The ticket stays unless this call says otherwise: rewording an entry does not move its work.
+    oldTicket=$(ticketOf "$comment")
+    [ $# -eq 0 ] || comment="$*"
+    [ -n "$ticket$noTicket" ] || ticket=$(ticketOf "$comment")
+    [ -n "$ticket$noTicket" ] || ticket="$oldTicket"
+    comment=$(withTicket "$ticket" "$comment")
     # Rebooked without a type letter = keep the line's type: the band and `amend acme` change what is
     # billed, not what kind of work it was. `acme/d` (the default letter) states it explicitly.
     if [[ "$amendTarget" != */* && "$oldCat" == */* && "$CAT" != */* ]]; then
@@ -875,11 +1008,10 @@ shift
 # session's last line is its open interval"); an earlier point is `amend --at`'s job. Refused
 # rather than adjusted, like `amend --at`: the time was asked for explicitly.
 stamp=$(date +%FT%T%z)
-atIso=""
-if [ "${1:-}" = "--at" ]; then
-  [ $# -ge 2 ] || usage
-  atIso=$(atToIso "$2") || exit 2
-  shift 2
+readOptions "$@"
+shift "$optionCount"
+refuseLateOptions "$@"
+if [ -n "$atIso" ]; then
   atEpoch=$(isoToEpoch "$atIso")
   if [ -z "$atEpoch" ]; then
     echo "wl: '$atIso' is not a valid time — nothing logged" >&2
@@ -897,5 +1029,9 @@ if [ "${1:-}" = "--at" ]; then
   stamp="$atIso"
 fi
 
-printf '%s|%s|%s|%s\n' "$stamp" "$SESSION" "$CAT" "$*" >> "$LOG"
-echo "wl: $CAT — $* ($SESSION${atIso:+, since ${stamp:11:5}})"
+comment="$*"
+if [ -n "$ticket$noTicket" ]; then
+  comment=$(withTicket "$ticket" "$comment")
+fi
+printf '%s|%s|%s|%s\n' "$stamp" "$SESSION" "$CAT" "$comment" >> "$LOG"
+echo "wl: $CAT — $comment ($SESSION${atIso:+, since ${stamp:11:5}})"

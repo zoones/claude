@@ -518,6 +518,71 @@ printf '{ "scopes": ["A"], "categories": { "A": {} }, "activityTypes": { "CO": "
 WL_CONFIG="$tmp/badtype.json" "$WL" a > /dev/null 2>&1
 check "an activity type that is not one letter is refused" "2" "$?"
 
+# --- a ticket leads the comment, so every reader of the log shows it ---------------------------------
+lastEntry() { tail -1 "$WL_LOG" | cut -d'|' -f3-; }
+reset
+"$WL" acme --ticket t-202612ab34 "order export" > /dev/null
+check "a ticket is logged in front of the comment" "ACME|[#T-202612AB34] order export" "$(lastEntry)"
+check "the status line shows it" "yes" "$(contains "$(statusOf "$WL_SESSION")" "ACME — [#T-202612AB34] order export")"
+"$WL" amend own > /dev/null
+check "rebooking keeps the ticket" "OWN|[#T-202612AB34] order export" "$(lastEntry)"
+"$WL" amend own "label print" > /dev/null
+check "rewording keeps the ticket" "OWN|[#T-202612AB34] label print" "$(lastEntry)"
+"$WL" amend --ticket "#T-7" > /dev/null
+check "amend --ticket alone moves the entry to another ticket" "OWN|[#T-7] label print" "$(lastEntry)"
+"$WL" amend acme --ticket T-8 "a | b" > /dev/null
+check "the options may follow the category" "ACME|[#T-8] a | b" "$(lastEntry)"
+"$WL" amend --no-ticket > /dev/null
+check "amend --no-ticket takes it off" "ACME|a | b" "$(lastEntry)"
+"$WL" acme --ticket T-9 > /dev/null
+check "with a ticket the comment may be missing" "ACME|[#T-9]" "$(lastEntry)"
+"$WL" amend own > /dev/null
+check "  also after an amend" "OWN|[#T-9]" "$(lastEntry)"
+"$WL" acme "[#T-9] carried over" > /dev/null
+check "a comment already led by a ticket stays as it is (the band continues an entry that way)" \
+  "ACME|[#T-9] carried over" "$(lastEntry)"
+"$WL" acme "next" > /dev/null
+check "a new entry does not inherit the ticket" "ACME|next" "$(lastEntry)"
+reset
+"$WL" acme --ticket T-5 --at "$(clockAgo 60)" "earlier" > /dev/null
+check "--ticket and --at go together" "$(clockAgo 60) ACME|[#T-5] earlier" \
+  "$(tail -1 "$WL_LOG" | awk -F'|' '{print substr($1,12,5) " " $3 "|" $4}')"
+before=$(cat "$WL_LOG")
+"$WL" acme --ticket "order export" > /dev/null 2>&1
+check "a comment in place of the number is refused" "2" "$?"
+"$WL" acme --ticket "T-1|STOP" > /dev/null 2>&1
+check "a number that would break the line is refused" "2" "$?"
+"$WL" acme --ticket > /dev/null 2>&1
+check "a missing number is refused" "2" "$?"
+"$WL" acme --tikcet T-1 "typo" > /dev/null 2>&1
+check "a mistyped option is refused, not logged as the comment" "2" "$?"
+"$WL" acme "export" --ticket T-1 > /dev/null 2>&1
+check "an option behind the comment is refused, not logged as part of it" "2" "$?"
+"$WL" amend acme "export" --no-ticket > /dev/null 2>&1
+check "  in amend too" "2" "$?"
+check "and none of them was logged" "$before" "$(cat "$WL_LOG")"
+"$WL" acme "--at is documented" > /dev/null
+check "a comment may start with an option's name" "ACME|--at is documented" "$(lastEntry)"
+"$WL" stop --now > /dev/null
+before=$(cat "$WL_LOG")
+"$WL" amend --ticket T-1 > /dev/null 2>&1
+check "a stop takes no ticket" "2" "$?"
+check "  and stays as it was" "$before" "$(cat "$WL_LOG")"
+"$WL" amend -2 --ticket T-1 > /dev/null
+check "  the entry before it does" "yes" "$(contains "$(cat "$WL_LOG")" "ACME|[#T-1] --at is documented")"
+reset
+"$WL" amend --at "$(clockAgo 90)" --ticket T-3 > /dev/null
+check "amend takes --at and --ticket together" "$(clockAgo 90) OWN|[#T-3] test entry" \
+  "$(tail -1 "$WL_LOG" | awk -F'|' '{print substr($1,12,5) " " $3 "|" $4}')"
+"$WL" amend --at "$(clockAgo 80)" > /dev/null
+check "re-timing keeps the ticket" "OWN|[#T-3] test entry" "$(lastEntry)"
+"$WL" stop --at "$(clockAgo 30)" "[#T-3] done" > /dev/null
+"$WL" amend --at "$(clockAgo 40)" > /dev/null
+check "a stop whose comment names a ticket can still be re-timed" "$(clockAgo 40) STOP|[#T-3] done" \
+  "$(tail -1 "$WL_LOG" | awk -F'|' '{print substr($1,12,5) " " $3 "|" $4}')"
+"$WL" acme --no-ticket "[#T-3] carried over" > /dev/null
+check "--no-ticket drops the ticket of a carried-over comment" "ACME|carried over" "$(lastEntry)"
+
 echo "wl-shims tests"
 
 # --- stable entry points outside Claude's Bash tool ------------------------------------------------------
@@ -766,6 +831,47 @@ check "a non-object error body is reported, not a stack trace" "yes" "$(contains
 
 out=$(WL_TEST_STATUS=401 WL_TEST_BODY= remote booked 2026-10-05)
 check "booked names a refused token" "yes" "$(contains "$out" "token refused")"
+
+# --- tickets: what a log line or an interval may name ------------------------------------------------
+# A status or company the answer repeats comes back as its bare "@id" (@JsonIdentityInfo).
+tickets='[
+ {"ticketId":"T-202612AB34","subject":"Labels are\n printed \u001b[31mtwice","internal":false,
+  "status":{"@id":"s1","name":"In progress"},"companyParty":{"@id":"p1","name":"Acme Corp"}},
+ {"ticketId":"T-202612CD56","subject":"Order export","internal":false,"status":"s1","companyParty":"p1"},
+ {"ticketId":"T-202612EF78","subject":"Clean up","internal":true,"status":{"@id":"s2","name":"New"},"companyParty":null}
+]'
+out=$(WL_TEST_BODY="$tickets" remote tickets)
+check "tickets reads the ticket list" "https://own.example/ng_api/workTimeManager/tickets" "$(cat "$tmp/url" 2>/dev/null)"
+check "  as a GET" "no" "$(grep -q -e '^-X$' -e '^--data' "$tmp/args" && echo yes || echo no)"
+check "  one line each, a subject without line breaks and escapes" \
+  "T-202612AB34 Acme Corp In progress Labels are printed [31mtwice" "$(printf '%s\n' "$out" | sed -n 2p | tr -s ' ')"
+check "  a repeated status and company are resolved" \
+  "T-202612CD56 Acme Corp In progress Order export" "$(printf '%s\n' "$out" | sed -n 3p | tr -s ' ')"
+check "  an internal one says so" "T-202612EF78 - New Clean up [internal]" "$(printf '%s\n' "$out" | sed -n 4p | tr -s ' ')"
+check "  and counts them" "yes" "$(contains "$out" "3 open tickets")"
+check "tickets exits 0" "0" "$(cat "$tmp/rc")"
+out=$(WL_TEST_BODY='[]' remote tickets)
+check "no ticket says so" "yes" "$(contains "$out" "no open tickets")"
+out=$(WL_TEST_STATUS=403 WL_TEST_BODY= remote tickets)
+check "a refusal may mean an instance without a ticket list" "yes" "$(contains "$out" "offers no ticket list")"
+check "  and fails" "1" "$(cat "$tmp/rc")"
+
+onTicket='[
+ {"workStart":"2026-10-05T08:00:00","workEnd":"2026-10-05T09:00:00","comment":"export","billed":false,"inactive":false,
+  "ticket":{"@id":"t1","ticketId":"T-202612AB34"},"shares":[{"scope":{"scopeId":"ACME"},"share":null}]},
+ {"workStart":"2026-10-05T09:00:00","workEnd":"2026-10-05T10:00:00","comment":null,"billed":false,"inactive":false,
+  "ticket":"t1","shares":[{"scope":{"scopeId":"ACME"},"share":null}]}
+]'
+out=$(WL_TEST_BODY="$onTicket" remote booked 2026-10-05)
+check "booked shows an entry's ticket like the log does" "yes" "$(contains "$out" "[#T-202612AB34] export  [manual]")"
+check "  also without a text" "yes" "$(contains "$out" "[#T-202612AB34]  [manual]")"
+
+printf '[{"start":"2026-10-01T08:00:00","end":"2026-10-01T09:00:00","category":"ACME","comment":"[#T-1] export","source":"worktime"}]' \
+  > "$tmp/marked.json"
+out=$(remote push "$tmp/marked.json")
+check "push refuses a ticket mark in the invoice text" "2" "$(cat "$tmp/rc")"
+check "  before any request" "no" "$([ -e "$tmp/url" ] && echo yes || echo no)"
+check "  and names ticketId" "yes" "$(contains "$out" "ticketId")"
 
 # ---------------------------------------------------------------------------
 # VPN sessions from Drawbridge's worktime log (section 9 of gather-worktime.sh)

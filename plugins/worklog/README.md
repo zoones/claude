@@ -18,6 +18,8 @@ Book your working time per Claude Code session — and get it billed right.
   sessions are never booked twice: `wl parallel` declares a shared window, any other overlap is put to you.
 - **Optional booking backend** — `wl push` / `wl booked` send the synthesis to a Zoones time-tracking instance and read
   back what is booked there.
+- **Tickets** — with that backend, `wl tickets` lists the tickets not done yet and `wl acme --ticket T-123 "export"`
+  logs work on one; `/worktime` books it there and asks where the ticket is unclear.
 
 ## Install
 
@@ -92,7 +94,7 @@ printf '%s' "$input" | ~/.claude/worklog/bin/wl-statusline     # ⏱ WL: ACME �
 
 `ISO_TIMESTAMP|SESSION|CATEGORY|comment`; each entry ends the session's previous interval, `STOP` ends without
 opening. `wl parallel` writes its window under the pseudo-session `parallel`, so no reader takes it for an open
-interval. Never edit the log by hand — `wl amend` rebooks and re-times entries.
+interval. A ticket leads the comment: `[#T-123] order export`. Never edit the log by hand — `wl amend` rebooks and re-times entries.
 
 ## Develop
 
