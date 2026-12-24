@@ -621,7 +621,7 @@ echo "wl-activity-hook tests"
 # WL_SESSION is unset here on purpose: the payload path is what runs in production.
 rm -rf "$WL_ACTIVITY_DIR"
 printf '{"session_id":"abcdef12-3456-7890-abcd-ef1234567890","tool_name":"Bash"}' | \
-  env -u WL_SESSION -u CLAUDE_CODE_SESSION_ID "$HOOK"
+  env -u WL_SESSION -u CLAUDE_CODE_SESSION_ID -u ANTIGRAVITY_CONVERSATION_ID "$HOOK"
 check "hook writes the session file" "yes" "$([ -r "$WL_ACTIVITY_DIR/abcdef12" ] && echo yes || echo no)"
 check "hook writes epoch|iso" "yes" \
   "$(grep -qE '^[0-9]+\|[0-9]{4}-[0-9]{2}-[0-9]{2}T' "$WL_ACTIVITY_DIR/abcdef12" && echo yes || echo no)"
@@ -630,7 +630,7 @@ check "hook leaves no temp file behind" "" "$(find "$WL_ACTIVITY_DIR" -name '.*'
 # --- whitespace in the payload must not corrupt the tag ----------------------------------------
 rm -rf "$WL_ACTIVITY_DIR"
 printf '{ "session_id" : "beef1234-0000-0000-0000-000000000000" }' | \
-  env -u WL_SESSION -u CLAUDE_CODE_SESSION_ID "$HOOK"
+  env -u WL_SESSION -u CLAUDE_CODE_SESSION_ID -u ANTIGRAVITY_CONVERSATION_ID "$HOOK"
 check "hook survives whitespace around the key" "yes" \
   "$([ -r "$WL_ACTIVITY_DIR/beef1234" ] && echo yes || echo no)"
 
@@ -638,7 +638,7 @@ check "hook survives whitespace around the key" "yes" \
 # An escaped character is what the parameter-expansion path cannot resolve on its own.
 rm -rf "$WL_ACTIVITY_DIR"
 printf '{"other":"a\\"b","session_id":"0badf00d-1111"}' | \
-  env -u WL_SESSION -u CLAUDE_CODE_SESSION_ID "$HOOK"
+  env -u WL_SESSION -u CLAUDE_CODE_SESSION_ID -u ANTIGRAVITY_CONVERSATION_ID "$HOOK"
 check "hook falls back to jq for awkward payloads" "yes" \
   "$([ -r "$WL_ACTIVITY_DIR/0badf00d" ] && echo yes || echo no)"
 
@@ -656,7 +656,7 @@ reset 120 feedface
 mkdir -p "$WL_ACTIVITY_DIR"
 stampEpoch=$(( $(date +%s) - 1800 ))
 printf '{"session_id":"feedface-2222-3333-4444-555566667777"}' | \
-  env -u WL_SESSION -u CLAUDE_CODE_SESSION_ID "$HOOK"
+  env -u WL_SESSION -u CLAUDE_CODE_SESSION_ID -u ANTIGRAVITY_CONVERSATION_ID "$HOOK"
 printf '%s|%s\n' "$stampEpoch" "$(date -r "$stampEpoch" +%FT%T%z 2>/dev/null || date -d "@$stampEpoch" +%FT%T%z)" \
   > "$WL_ACTIVITY_DIR/feedface"
 check "hook and wl derive the same tag" "yes" \
@@ -956,6 +956,65 @@ check "no corrected-away reason is left" "0" "$(printf '%s\n' "$out" | grep -c '
 out=$(TZ=Europe/Vienna WL_CONFIG="$tmp/none.json" python3 "$BIN/_wl_vpn_sessions.py" 2026-11-24 2026-11-24 2>&1)
 check "without a configuration it reads Drawbridge's own folder" "yes" "$(contains "$out" "Library/Application Support/Drawbridge/Worktime")"
 check "  and asks for the profile mapping" "yes" "$(contains "$out" "map VPN names to categories")"
+
+# ---------------------------------------------------------------------------
+# Antigravity CLI (agy) dual-support: env var, camelCase hook payloads, protojson stdout
+# ---------------------------------------------------------------------------
+echo
+echo "── Antigravity CLI support ──"
+reset 120 agy12345
+
+# wl derives the 8-char session tag from ANTIGRAVITY_CONVERSATION_ID when Claude's var is absent
+env -u WL_SESSION -u CLAUDE_CODE_SESSION_ID ANTIGRAVITY_CONVERSATION_ID=agy12345-6789-0000 "$WL" acme "agy work" > /dev/null
+check "wl tags entries from ANTIGRAVITY_CONVERSATION_ID" "ACME|agy work" \
+  "$(awk -F'|' '$2=="agy12345" {l=$3"|"$4} END {print l}' "$WL_LOG")"
+
+# wl-statusline accepts .conversation_id (and .conversationId) in addition to .session_id
+agyStatus=$(printf '{"conversation_id":"agy12345-6789-0000"}' | "$BIN/wl-statusline" | sed $'s/\033\\[[0-9;]*m//g')
+check "wl-statusline reads .conversation_id" "yes" "$(contains "$agyStatus" "ACME — agy work")"
+
+# wl-context-hook emits Antigravity's PreInvocation injectSteps on invocationNum == 0 (or omitted),
+# and {} on follow-up model calls inside the same turn (invocationNum > 0)
+rm -rf "$WL_ACTIVITY_DIR"
+agyCtx0=$(printf '{"conversationId":"agy12345-6789-0000","hookEventName":"PreInvocation","invocationNum":0}' | \
+  env -u WL_SESSION -u CLAUDE_CODE_SESSION_ID -u ANTIGRAVITY_CONVERSATION_ID "$CONTEXT_HOOK")
+check "context hook emits injectSteps for Antigravity invocationNum 0" "yes" \
+  "$(printf '%s' "$agyCtx0" | jq -e '.injectSteps[0].systemMessage.systemMessage | contains("ACME")' >/dev/null 2>&1 && echo yes || echo no)"
+check "context hook on Antigravity does NOT stamp activity" "no" \
+  "$([ -e "$WL_ACTIVITY_DIR/agy12345" ] && echo yes || echo no)"
+
+agyCtxOmitted=$(printf '{"conversationId":"agy12345-6789-0000","hookEventName":"PreInvocation"}' | \
+  env -u WL_SESSION -u CLAUDE_CODE_SESSION_ID -u ANTIGRAVITY_CONVERSATION_ID "$CONTEXT_HOOK")
+check "context hook treats omitted invocationNum as 0 (protojson default)" "yes" \
+  "$(printf '%s' "$agyCtxOmitted" | jq -e '.injectSteps[0].systemMessage.systemMessage | contains("ACME")' >/dev/null 2>&1 && echo yes || echo no)"
+
+agyCtx1=$(printf '{"conversationId":"agy12345-6789-0000","hookEventName":"PreInvocation","invocationNum":1}' | \
+  env -u WL_SESSION -u CLAUDE_CODE_SESSION_ID -u ANTIGRAVITY_CONVERSATION_ID "$CONTEXT_HOOK")
+check "context hook skips follow-up model calls (invocationNum > 0)" "{}" "$agyCtx1"
+
+# wl-activity-hook reads camelCase conversationId and emits {} for Antigravity, empty for Claude
+rm -rf "$WL_ACTIVITY_DIR"
+agyActOut=$(printf '{"conversationId":"agy12345-6789-0000","hookEventName":"PostToolUse"}' | \
+  env -u WL_SESSION -u CLAUDE_CODE_SESSION_ID -u ANTIGRAVITY_CONVERSATION_ID "$HOOK")
+check "activity hook stamps from Antigravity conversationId" "yes" \
+  "$([ -r "$WL_ACTIVITY_DIR/agy12345" ] && echo yes || echo no)"
+check "activity hook emits {} for Antigravity" "{}" "$agyActOut"
+
+rm -rf "$WL_ACTIVITY_DIR"
+agyEnvOut=$(env -u WL_SESSION -u CLAUDE_CODE_SESSION_ID ANTIGRAVITY_CONVERSATION_ID=deadbeef-9999 "$HOOK" < /dev/null)
+check "activity hook stamps from ANTIGRAVITY_CONVERSATION_ID" "yes" \
+  "$([ -r "$WL_ACTIVITY_DIR/deadbeef" ] && echo yes || echo no)"
+check "activity hook emits {} for ANTIGRAVITY_CONVERSATION_ID" "{}" "$agyEnvOut"
+
+claudeActOut=$(printf '{"session_id":"clau1234-0000"}' | env -u WL_SESSION -u CLAUDE_CODE_SESSION_ID -u ANTIGRAVITY_CONVERSATION_ID "$HOOK")
+check "activity hook keeps stdout empty for Claude Code" "" "$claudeActOut"
+
+# wl-shims honors PLUGIN_ROOT and emits {} for Antigravity
+agyHome="$tmp/agy-home"
+mkdir -p "$agyHome"
+agyShimOut=$(HOME="$agyHome" env -u CLAUDE_PLUGIN_ROOT PLUGIN_ROOT="${BIN%/bin}" "$BIN/wl-shims" --json)
+check "wl-shims honors PLUGIN_ROOT" "yes" "$([ -x "$agyHome/.claude/worklog/bin/wl" ] && echo yes || echo no)"
+check "wl-shims emits {} with --json" "{}" "$agyShimOut"
 
 echo
 if [ "$fail" -eq 0 ]; then

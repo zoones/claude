@@ -6,9 +6,12 @@
 # The plugin's own folder changes with every update, so the shims are rewritten on each session
 # start to point at the version that is running. Never fails the session: always exit 0.
 
-root="${CLAUDE_PLUGIN_ROOT:-$(cd "${BASH_SOURCE[0]%/*}/.." 2>/dev/null && pwd)}"
+root="${CLAUDE_PLUGIN_ROOT:-${PLUGIN_ROOT:-$(cd "${BASH_SOURCE[0]%/*}/.." 2>/dev/null && pwd)}}"
 dir="$HOME/.claude/worklog/bin"
-mkdir -p "$dir" 2>/dev/null || exit 0
+mkdir -p "$dir" 2>/dev/null || {
+  [ "${1:-}" = "--json" ] && printf '{}\n'
+  exit 0
+}
 
 for cmd in wl wl-statusline gather-worktime.sh; do
   target="$root/bin/$cmd"
@@ -22,4 +25,8 @@ for cmd in wl wl-statusline gather-worktime.sh; do
     rm -f "$tmp" 2>/dev/null
   fi
 done
+# Antigravity parses hook stdout strictly as protojson (Claude Code expects empty stdout).
+if [ "${1:-}" = "--json" ] || { [ -n "${PLUGIN_ROOT:-}" ] && [ -z "${CLAUDE_PLUGIN_ROOT:-}" ]; }; then
+  printf '{}\n'
+fi
 exit 0

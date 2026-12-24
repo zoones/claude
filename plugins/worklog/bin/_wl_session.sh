@@ -7,9 +7,9 @@
 # data" without anything looking broken.
 
 # wlSessionTag [payload] — echoes the 8-char tag. Env first (no parsing needed), then the hook
-# payload's .session_id, then `cli` for a plain shell.
+# payload's .session_id / .conversationId / .conversation_id, then `cli` for a plain shell.
 wlSessionTag() {
-  local tag="${WL_SESSION:-${CLAUDE_CODE_SESSION_ID:-}}"
+  local tag="${WL_SESSION:-${CLAUDE_CODE_SESSION_ID:-${ANTIGRAVITY_CONVERSATION_ID:-}}}"
   local payload="${1:-}"
 
   if [ -z "$tag" ] && [ -n "$payload" ]; then
@@ -20,12 +20,22 @@ wlSessionTag() {
         tag="${tag#*\"}"
         tag="${tag%%\"*}"
         ;;
+      *'"conversationId"'*)
+        tag="${payload#*\"conversationId\"}"
+        tag="${tag#*\"}"
+        tag="${tag%%\"*}"
+        ;;
+      *'"conversation_id"'*)
+        tag="${payload#*\"conversation_id\"}"
+        tag="${tag#*\"}"
+        tag="${tag%%\"*}"
+        ;;
     esac
     # Anything the fast path could not cleanly isolate (odd whitespace, escapes) goes to a real
     # parser rather than into a filename.
     case "$tag" in
       *[!0-9a-zA-Z-]* | '')
-        tag=$(printf '%s' "$payload" | jq -r '.session_id // empty' 2>/dev/null) || tag=""
+        tag=$(printf '%s' "$payload" | jq -r '.session_id // .conversationId // .conversation_id // empty' 2>/dev/null) || tag=""
         ;;
     esac
   fi

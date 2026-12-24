@@ -153,12 +153,14 @@ Rules for synthesis:
 - **PRESENCE beats every other anchor — the user's own keystrokes.** Claude session transcripts live in
   `~/.claude/projects/<project folder>/*.jsonl` — one folder per repo of the configuration (its path with `/` and
   `.` turned into `-`: `/home/me/projects/app` → `-home-me-projects-app`); each line has a `timestamp`, and a line
-  with `type == "user"`, no `toolUseResult` and textual content is a message the PERSON typed. Everything else in
+  with `type == "user"`, no `toolUseResult` and textual content is a message the PERSON typed. Antigravity CLI
+  transcripts live in `~/.gemini/antigravity-cli/brain/<conversation-id>/.system_generated/logs/transcript.jsonl`,
+  where lines with `type == "USER_INPUT"` and `source == "USER_EXPLICIT"` carry `created_at`. Everything else in
   this list — commits, build logs, modified files — can be produced by an agent working while nobody is there. A
   keystroke cannot.
 
   ```bash
-  # per day: first/last input, how many, and the longest silence
+  # per day: first/last input, how many, and the longest silence (Claude Code + Antigravity CLI)
   python3 - <<'PY'
   import json,glob,os,re
   from collections import defaultdict
@@ -166,8 +168,9 @@ Rules for synthesis:
   LOCAL=datetime.now().astimezone().tzinfo; byday=defaultdict(list)
   # the transcripts of every repo in the worklog configuration (else of the current directory)
   cfg=os.path.expanduser(os.environ.get("WL_CONFIG","~/.claude/worklog/config.json"))
-  repos=[os.path.expanduser(r["path"]) for r in (json.load(open(cfg)).get("repos") or [])] if os.path.exists(cfg) else []
-  dirs=[os.path.expanduser("~/.claude/projects/"+re.sub(r"[/.]","-",os.path.realpath(p))) for p in (repos or [os.getcwd()])]
+  cfg_data=json.load(open(cfg)) if os.path.exists(cfg) else {}
+  repos=[os.path.realpath(os.path.expanduser(r["path"])) for r in (cfg_data.get("repos") or [])] or [os.path.realpath(os.getcwd())]
+  dirs=[os.path.expanduser("~/.claude/projects/"+re.sub(r"[/.]","-",p)) for p in repos]
   for f in [f for d in dirs for f in glob.glob(d+"/*.jsonl")]:
       for line in open(f):
           try: d=json.loads(line)
@@ -178,6 +181,18 @@ Rules for synthesis:
               if not any(isinstance(x,dict) and x.get("type")=="text" for x in c): continue
           elif not isinstance(c,str): continue
           ts=datetime.fromisoformat(d["timestamp"].replace("Z","+00:00")).astimezone(LOCAL)
+          byday[ts.date()].append(ts)
+  log_path=os.path.expanduser(os.environ.get("WL_LOG") or cfg_data.get("log") or "~/.claude/worklog/worklog.log")
+  wl_tags={l.split("|")[1] for l in open(log_path) if l.count("|")>=3} if os.path.exists(log_path) else set()
+  for f in glob.glob(os.path.expanduser("~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl")):
+      cid=os.path.basename(os.path.dirname(os.path.dirname(os.path.dirname(f))))
+      raw=open(f,errors="ignore").read()
+      if cid[:8] not in wl_tags and not any(p in raw for p in repos): continue
+      for line in raw.splitlines():
+          try: d=json.loads(line)
+          except: continue
+          if d.get("type")!="USER_INPUT" or d.get("source")!="USER_EXPLICIT" or "created_at" not in d: continue
+          ts=datetime.fromisoformat(d["created_at"].replace("Z","+00:00")).astimezone(LOCAL)
           byday[ts.date()].append(ts)
   for d in sorted(byday):
       ts=sorted(byday[d]); gaps=[(b-a).total_seconds()/3600 for a,b in zip(ts,ts[1:])]

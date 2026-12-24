@@ -1,0 +1,7 @@
+{
+  "name": "worklog",
+  "version": "1.4.0",
+  "description": "Book your working time per session: the wl command, activity stamps so a stop never bills idle time, and /worktime to turn the log, commits and your keystrokes into billable intervals",
+  "author": { "name": "Mario Ivankovits" },
+  "repository": "https://gitlab.com/zoones.net/oss/claude"
+}

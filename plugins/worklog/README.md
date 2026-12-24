@@ -23,10 +23,25 @@ Book your working time per Claude Code session — and get it billed right.
 
 ## Install
 
+### Claude Code
+
 ```
 /plugin marketplace add https://gitlab.com/zoones.net/oss/claude
 /plugin install worklog@zoones
 ```
+
+### Antigravity CLI (`agy`)
+
+The same plugin folder ships `.antigravity-plugin/plugin.json` and root `hooks.json` — `wl`, activity stamps,
+turn-start context injection, `/wl`, `/worktime` and `wl-statusline` all share `~/.claude/worklog/config.json` and
+`~/.claude/worklog/worklog.log` with Claude Code (only the interactive band above the prompt is Claude-Code-only):
+
+```bash
+agy plugin install /path/to/claude/plugins/worklog
+# or register the folder in ~/.gemini/config/plugins.json
+```
+
+In `agy`, activate your status line script with `/statusline /path/to/statusline.sh`.
 
 Needs `jq`, `python3` and `git`.
 

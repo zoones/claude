@@ -5,12 +5,14 @@ description: "Log the debitable scope of the current work to the worklog. Invoke
 
 # /wl — worklog entry
 
-Thin wrapper around `wl` (the plugin's `bin/wl`, on the Bash tool's PATH while the plugin is enabled). Execute it
-with the given arguments and report the result in ONE line — no extra commentary, no follow-up questions.
+Thin wrapper around `wl` (the plugin's `bin/wl`, on the Bash tool's PATH in Claude Code; in Antigravity or outside
+Claude, `~/.claude/worklog/bin/wl` if not on PATH). Execute it with the given arguments and report the result in ONE
+line — no extra commentary, no follow-up questions.
 
-**Per-session**: each line is stamped with the Claude session id (`CLAUDE_CODE_SESSION_ID`, first 8 chars), so
-concurrent tabs keep independent timelines. Within a session a new entry closes that same session's previous one;
-`stop` closes only this session. The context hook reports the active category for *this* tab only.
+**Per-session**: each line is stamped with the session id (`CLAUDE_CODE_SESSION_ID` in Claude Code,
+`ANTIGRAVITY_CONVERSATION_ID` in Antigravity — first 8 chars), so concurrent tabs keep independent timelines. Within a
+session a new entry closes that same session's previous one; `stop` closes only this session. The context hook reports
+the active category for *this* tab only.
 
 **Categories and billing scopes are configuration, not code**: `~/.claude/worklog/config.json` (override
 `WL_CONFIG`). `wl config` shows what applies — or, without a file, an example to start from.

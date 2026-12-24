@@ -20,14 +20,19 @@
 
 DIR=$(wlActivityDir)
 
-tag="${CLAUDE_CODE_SESSION_ID:-}"
+tag="${WL_SESSION:-${CLAUDE_CODE_SESSION_ID:-${ANTIGRAVITY_CONVERSATION_ID:-}}}"
+payload=""
 if [ -z "$tag" ]; then
-  tag=$(wlSessionTag "$(cat 2>/dev/null)")
+  payload=$(cat 2>/dev/null)
+  tag=$(wlSessionTag "$payload")
 else
   tag=$(wlSessionTag)
 fi
 
-[ -d "$DIR" ] || mkdir -p "$DIR" 2>/dev/null || exit 0
+[ -d "$DIR" ] || mkdir -p "$DIR" 2>/dev/null || {
+  [ "${1:-}" = "--json" ] && printf '{}\n'
+  exit 0
+}
 
 # epoch|iso: the epoch is what `wl stop` computes the end from (activity + reading tail); the ISO
 # string is for a human reading the file. Written via a temp file — a reader hitting the moment
@@ -37,6 +42,15 @@ if date +"%s|%FT%T%z" > "$tmp" 2>/dev/null; then
   mv -f "$tmp" "$DIR/$tag" 2>/dev/null || rm -f "$tmp" 2>/dev/null
 else
   rm -f "$tmp" 2>/dev/null
+fi
+
+# Antigravity parses hook stdout strictly as protojson (Claude Code expects empty stdout).
+if [ "${1:-}" = "--json" ] || { [ -n "${ANTIGRAVITY_CONVERSATION_ID:-}" ] && [ -z "${CLAUDE_CODE_SESSION_ID:-}" ]; }; then
+  printf '{}\n'
+else
+  case "$payload" in
+    *'"conversationId"'*) printf '{}\n' ;;
+  esac
 fi
 
 exit 0
