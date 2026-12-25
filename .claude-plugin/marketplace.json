@@ -41,6 +41,11 @@
       "name": "ask-agy",
       "source": "./plugins/ask-agy",
       "description": "Ask agy (the Antigravity CLI) as a second, read-only mind: /ask-agy for a question, /workwith-agy to work a problem out in rounds, /reviewwith-agy for a review by two models; agy reads and answers, Claude verifies and makes the changes"
+    },
+    {
+      "name": "session-title",
+      "source": "./plugins/session-title",
+      "description": "Names each session after where it works, plus when it started there: the worktree, or repository and branch in a normal checkout; names you set with /rename or --name stay"
     }
   ]
 }

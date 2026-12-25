@@ -1,0 +1,11 @@
+{
+  "description": "session-title: names the session after its worktree or branch, at the start and whenever a prompt finds it somewhere else",
+  "hooks": {
+    "SessionStart": [
+      { "hooks": [ { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/session-title-hook\"", "timeout": 5 } ] }
+    ],
+    "UserPromptSubmit": [
+      { "hooks": [ { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/session-title-hook\"", "timeout": 5 } ] }
+    ]
+  }
+}

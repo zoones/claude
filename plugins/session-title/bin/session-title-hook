@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# SessionStart / UserPromptSubmit hook: titles the session "<place> · MM-DD HH:MM".
+#
+# Place is the worktree's directory name, or "<repo> <branch>" in a normal checkout; the time is
+# when this session began to work there. No state is kept: the title itself says where the session
+# was, so an unchanged place keeps its time and a title without our time suffix is the user's own.
+#
+# Never fails a prompt: whatever goes wrong, it exits 0 and leaves the title alone.
+set -uo pipefail
+
+command -v jq >/dev/null && command -v git >/dev/null || exit 0
+
+{
+  IFS= read -r event
+  IFS= read -r source
+  IFS= read -r cwd
+  IFS= read -r title
+} < <(jq -r '.hook_event_name // "", .source // "", .cwd // "", (.session_title // "" | gsub("\n"; " "))' 2>/dev/null)
+[ -n "${cwd:-}" ] || exit 0
+
+git_dir=$(git -C "$cwd" rev-parse --path-format=absolute --git-dir 2>/dev/null) || exit 0
+common_dir=$(git -C "$cwd" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || exit 0
+top=$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null) || exit 0
+[ -n "$top" ] || exit 0
+
+place=$(basename "$top")
+if [ "$git_dir" = "$common_dir" ]; then
+  # Detached HEAD has no branch: the short commit instead.
+  branch=$(git -C "$cwd" symbolic-ref --quiet --short HEAD 2>/dev/null) ||
+    branch=$(git -C "$cwd" rev-parse --short HEAD 2>/dev/null) || exit 0
+  place="$place $branch"
+fi
+
+if [ -n "$title" ]; then
+  was=${title% · [0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]}
+  # No time suffix: named by the user.
+  [ "$was" != "$title" ] || exit 0
+  # Same place: keep the time. A fork is a new agent and gets its own.
+  [ "$was" != "$place" ] || [ "$source" = "fork" ] || exit 0
+fi
+
+jq -cn --arg event "$event" --arg title "$place · $(date '+%m-%d %H:%M')" \
+  '{hookSpecificOutput: {hookEventName: $event, sessionTitle: $title}}'
+exit 0

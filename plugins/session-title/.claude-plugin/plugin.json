@@ -1,0 +1,8 @@
+{
+  "name": "session-title",
+  "version": "0.1.0",
+  "author": { "name": "Mario Ivankovits", "email": "mario.ivankovits@zoones.net" },
+  "license": "MIT",
+  "repository": "https://gitlab.com/zoones.net/oss/claude",
+  "description": "Names each session after where it works, plus when it started there: the worktree, or repository and branch in a normal checkout; names you set with /rename or --name stay"
+}
