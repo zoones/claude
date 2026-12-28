@@ -21,7 +21,7 @@
 #   wl stop [--now|--at|--ago]        close the current interval (break / end of day)
 #   wl amend [-N] [--at T] <cat> [comment]  rebook (and/or re-time) an entry already written
 #   wl <cat> --at T [comment]         an entry that started earlier (after this session's last one)
-#   wl <cat> --ticket T-123 [comment] work on a ticket (also with amend; `wl tickets` lists them)
+#   wl <cat> --ticket T-123 [comment] work on a ticket (also with amend)
 #   wl parallel --from T [--to T] [comment]  sessions open in that window share its time
 #   wl                                show today's entries
 #

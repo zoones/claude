@@ -16,10 +16,10 @@ Book your working time per Claude Code session — and get it billed right.
   repos, IDE and build logs and VPN sessions (Drawbridge's worktime log: which VPN, why, and the minutes someone
   worked through it) into per-day intervals per category, plus a booking view per billing scope. Parallel
   sessions are never booked twice: `wl parallel` declares a shared window, any other overlap is put to you.
-- **Optional booking backend** — `wl push` / `wl booked` send the synthesis to a Zoones time-tracking instance and read
-  back what is booked there.
-- **Tickets** — with that backend, `wl tickets` lists the tickets not done yet and `wl acme --ticket T-123 "export"`
-  logs work on one; `/worktime` books it there and asks where the ticket is unclear.
+- **Optional booking backend** — over the MCP server of a Zoones instance `/worktime` reads what is already booked,
+  books the intervals you approved and reads them back (see "Booking backend").
+- **Tickets** — `wl acme --ticket T-123 "export"` logs work on a ticket; with that backend `/worktime` knows the tickets
+  not done yet, books the time there and asks where the ticket is unclear.
 
 ## Install
 
@@ -85,8 +85,37 @@ the scripts know none. `wl config` shows what applies, or prints this example wh
 | `…keywords` | /worktime | commit subjects naming one of these words are tagged with the category |
 | `author`, `repos` | /worktime | whose commits, in which repos (`pathHints` tag files, `name` tags the rest, `buildLogs` globs); without `repos` the current repo |
 | `rounding` | /worktime | booking granularity and where the leftover quarter-hour goes |
-| `activityTypes`, `defaultActivityType` | wl, status line, /worktime | optional: one letter per activity type of the instance, e.g. `{ "D": "DEVELOPMENT", "C": "CONSULTING" }`, and the letter an entry without one is of. `wl acme/c` logs consulting; the status line shows `ACME-C` / `ACME-D`; /worktime pushes the type's id as `activityType` |
+| `activityTypes`, `defaultActivityType` | wl, status line, /worktime | optional: one letter per activity type of the instance, e.g. `{ "D": "DEVELOPMENT", "C": "CONSULTING" }`, and the letter an entry without one is of. `wl acme/c` logs consulting; the status line shows `ACME-C` / `ACME-D`; /worktime books with the type's id as `activityType`, `DEVELOPMENT` when nothing is configured |
 | `vpn` | /worktime | VPN sessions from [Drawbridge](https://gitlab.com/zoones.net/oss/drawbridge)'s worktime log: `logDir` (default: Drawbridge's own folder) and `profiles` — VPN name glob (case-insensitive) or VPN id → category, e.g. `{ "Acme*": "ACME" }` |
+
+### Booking backend (optional)
+
+`/worktime` books over the MCP server of a Zoones instance (`https://<your instance>/ng_api/mcp`). It needs an API
+token — in Zoones: user menu → API tokens, scope `TIME_TRACKING` (work time tools only) or `MCP` (every tool your
+user may use). Keep it in a file only you can read (`chmod 600`), e.g. `~/.wow/mcp.env` with the line
+`ZOONES_MCP_TOKEN=…`.
+
+**Claude Code** — the token is read from that file at connect time, so it is in no configuration:
+
+```bash
+claude mcp add-json --scope user zoones '{
+  "type": "http",
+  "url": "https://<your instance>/ng_api/mcp",
+  "headersHelper": ". \"$HOME/.wow/mcp.env\" && printf '\''{\"Authorization\":\"Bearer %s\"}'\'' \"$ZOONES_MCP_TOKEN\""
+}'
+claude mcp get zoones        # says "Connected"
+```
+
+**Antigravity CLI** — in `~/.gemini/config/mcp_config.json` (`chmod 600`, the token stands in it):
+
+```json
+{ "mcpServers": { "zoones": { "serverUrl": "https://<your instance>/ng_api/mcp",
+                              "headers": { "Authorization": "Bearer <token>" } } } }
+```
+
+Booking writes into the live instance: `/worktime` asks you before it does. The `wl push`, `wl test`, `wl booked` and
+`wl tickets` commands of earlier versions still work with `~/.wow/wl.env`, but `/worktime` no longer uses them and they
+will be removed.
 
 ### Status line and plain terminal
 
