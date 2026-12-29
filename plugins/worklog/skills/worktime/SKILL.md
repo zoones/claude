@@ -154,8 +154,14 @@ Rules for synthesis:
   `~/.claude/projects/<project folder>/*.jsonl` — one folder per repo of the configuration (its path with `/` and
   `.` turned into `-`: `/home/me/projects/app` → `-home-me-projects-app`) plus one per git worktree in its
   `.claude/worktrees` (`-home-me-projects-app--claude-worktrees-<name>`); each line has a `timestamp`, and a line
-  with `type == "user"`, no `toolUseResult` and textual content is a message the PERSON typed. Antigravity CLI
-  transcripts live in `~/.gemini/antigravity-cli/brain/<conversation-id>/.system_generated/logs/transcript.jsonl`,
+  with `type == "user"`, no `toolUseResult` and textual content is a message the PERSON typed — unless Claude Code
+  wrote it itself: `isMeta`, `isCompactSummary`, an `origin.kind` other than `human` (task notifications, other
+  agents) or the output of a `!` or slash command. What the person typed while the agent was working is a line with
+  `type == "attachment"` instead, its `attachment` a `queued_command` with `origin.kind == "human"`. A resumed session
+  copies lines, so each `uuid` (`source_uuid` of an attachment) counts once. Not counted, though the person was there:
+  answers to a question of the agent, refused tool calls and the few slash commands stored as `type == "system"`.
+  Antigravity CLI transcripts live in
+  `~/.gemini/antigravity-cli/brain/<conversation-id>/.system_generated/logs/transcript.jsonl`,
   where lines with `type == "USER_INPUT"` and `source == "USER_EXPLICIT"` carry `created_at`. Everything else in
   this list — commits, build logs, modified files — can be produced by an agent working while nobody is there. A
   keystroke cannot.
@@ -166,7 +172,7 @@ Rules for synthesis:
   import json,glob,os,re
   from collections import defaultdict
   from datetime import datetime
-  LOCAL=datetime.now().astimezone().tzinfo; byday=defaultdict(list)
+  LOCAL=datetime.now().astimezone().tzinfo; byday=defaultdict(list); seen=set()
   # the transcripts of every repo in the worklog configuration (else of the current directory) and of the git
   # worktrees in its .claude/worktrees, those removed since included
   cfg=os.path.expanduser(os.environ.get("WL_CONFIG","~/.claude/worklog/config.json"))
@@ -175,14 +181,24 @@ Rules for synthesis:
   own=[os.path.expanduser("~/.claude/projects/"+re.sub(r"[/.]","-",p)) for p in repos]
   dirs=sorted({d for o in own for d in [o,*glob.glob(o+"--claude-worktrees-*")]})
   for f in [f for d in dirs for f in glob.glob(d+"/*.jsonl")]:
-      for line in open(f):
+      for line in open(f,errors="ignore"):
           try: d=json.loads(line)
           except: continue
-          if d.get("type")!="user" or "timestamp" not in d or d.get("toolUseResult") is not None: continue
-          m=d.get("message") or {}; c=m.get("content")
-          if isinstance(c,list):
-              if not any(isinstance(x,dict) and x.get("type")=="text" for x in c): continue
-          elif not isinstance(c,str): continue
+          if not isinstance(d,dict) or "timestamp" not in d or d.get("toolUseResult") is not None: continue
+          if d.get("type")=="attachment":  # typed while the agent was working
+              m=d.get("attachment") or {}; uid=m.get("source_uuid")
+              if m.get("type")!="queued_command" or (m.get("origin") or {}).get("kind")!="human": continue
+          elif d.get("type")=="user":
+              c=(d.get("message") or {}).get("content"); uid=d.get("uuid")
+              if isinstance(c,list):
+                  if not any(isinstance(x,dict) and x.get("type")=="text" for x in c): continue
+              elif not isinstance(c,str) or c.lstrip().startswith(("<bash-stdout>","<local-command-stdout>")): continue
+              # written by Claude Code, not typed; slash and ! commands are typed, but carry no origin
+              if d.get("isMeta") or d.get("isCompactSummary") or (d.get("origin") or {}).get("kind","human")!="human": continue
+          else: continue
+          if uid:  # a resumed session copies the lines of the one before
+              if uid in seen: continue
+              seen.add(uid)
           ts=datetime.fromisoformat(d["timestamp"].replace("Z","+00:00")).astimezone(LOCAL)
           byday[ts.date()].append(ts)
   log_path=os.path.expanduser(os.environ.get("WL_LOG") or cfg_data.get("log") or "~/.claude/worklog/worklog.log")

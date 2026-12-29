@@ -1072,6 +1072,51 @@ mkdir -p "$wtRepo/.claude/worktrees/feature"
 out=$(keystrokes "$wtRepo/.claude/worktrees/feature" "$tmp/none.json")
 check "without a configuration the current worktree is read" "yes" "$(contains "$out" "10:00-10:00    1 inputs")"
 
+# Only what the person typed is a keystroke: Claude Code writes its own messages with type "user" as well.
+lines="$wtHome/.claude/projects/$(printf '%s' "$wtRepo" | sed 's/[/.]/-/g')/lines.jsonl"
+line() {  # line <timestamp> <further fields as JSON> [content]
+  printf '{"type":"user","timestamp":"%s",%s,"message":{"content":"%s"}}\n' "$1" "$2" "${3:-hi}" \
+    >> "$lines"
+}
+human='"origin":{"kind":"human"}'
+line 2026-11-03T08:00:00Z "$human,\"uuid\":\"u1\""
+cp "$lines" "$(dirname "$lines")--claude-worktrees-feature/resumed.jsonl"   # a resumed session copies the lines
+line 2026-11-03T09:00:00Z "$human,\"uuid\":\"u2\""
+line 2026-11-03T10:00:00Z '"uuid":"u3"' '<command-name>/plugin</command-name>'  # typed, but without an origin
+out=$(keystrokes "$wtHome" "$wtConfig")
+check "messages with a human origin or none count, a copied one once" "yes" \
+  "$(contains "$out" "2026-11-03 Tue 09:00-11:00    3 inputs")"
+untyped() {  # untyped <what> <fields> [content]: such a line late in the evening changes nothing
+  line 2026-11-03T20:00:00Z "$2" "${3:-hi}"
+  check "$1 is not a keystroke" "yes" \
+    "$(contains "$(keystrokes "$wtHome" "$wtConfig")" "2026-11-03 Tue 09:00-11:00    3 inputs")"
+  sed '$d' "$lines" > "$tmp/lines.jsonl"
+  cp "$tmp/lines.jsonl" "$lines"
+}
+untyped "a task notification" '"origin":{"kind":"task-notification"}'
+untyped "a message of a subagent" '"origin":{"kind":"peer"}'
+untyped "a meta line without an origin" '"isMeta":true'
+untyped "the summary of a compacted conversation" '"isCompactSummary":true'
+untyped "the output of a shell command" '"uuid":"o1"' '<bash-stdout>done</bash-stdout>'
+untyped "the output of a slash command" '"uuid":"o2"' '<local-command-stdout>done</local-command-stdout>'
+
+# What the person types while the agent is working is an attachment, not a "user" line; so are task notifications.
+queued() {  # queued <timestamp> <source uuid> <origin kind>
+  printf '{"type":"attachment","timestamp":"%s","uuid":"a-%s","attachment":{"type":"queued_command","prompt":"hi","timestamp":"%s","source_uuid":"%s","origin":{"kind":"%s"}}}\n' \
+    "$1" "$RANDOM" "$1" "$2" "$3" >> "$lines"
+}
+queued 2026-11-04T08:00:00Z q1 human
+queued 2026-11-04T08:00:00Z q1 human
+queued 2026-11-04T20:00:00Z q2 task-notification
+queued 2026-11-04T20:00:00Z q3 peer
+printf '%s\n' '{"type":"user","timestamp":"2026-11-04T09:00:00Z","message":{"content":[{"type":"text","text":"[Image #1]"},{"type":"image"}]}}' \
+  '{"type":"user","timestamp":"2026-11-04T20:00:00Z","toolUseResult":{},"message":{"content":[{"type":"text","text":"x"}]}}' >> "$lines"
+line 2026-11-04T10:00:00Z '"uuid":"b1"' '<bash-input>git status</bash-input>'
+printf '1\n{"type":"user","timestamp":"2026-11-04T20:00:00Z","message":{"content":"\303\n' >> "$lines"   # a stray value, a line cut off inside an umlaut
+out=$(keystrokes "$wtHome" "$wtConfig")
+check "queued messages, images and ! commands count; notifications, tool results and broken lines do not" "yes" \
+  "$(contains "$out" "2026-11-04 Wed 09:00-11:00    3 inputs")"
+
 echo
 if [ "$fail" -eq 0 ]; then
   echo "Result: $pass passed"
