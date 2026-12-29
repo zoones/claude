@@ -55,6 +55,7 @@ REPO_ROOTS=" "  # root commits of the repos taken: a second clone of one of them
 addRepo() {  # addRepo <path> <name> <hints> <globs>
   local path name root
   path=$(expandHome "$1")
+  path="${path%/}"
   if ! git -C "$path" rev-parse --git-dir > /dev/null 2>&1; then
     echo "[gather] skipping $path — not a git repo" >&2
     return
@@ -395,6 +396,7 @@ done
 # ---------------------------------------------------------------------------
 section "RECENTLY MODIFIED SOURCE FILES (by day)"
 echo "Useful to confirm activity on days with few commits"
+echo "Files in git worktrees under .claude/worktrees are left out (their checkout writes every file): none here is not \"no work\""
 echo
 
 refStart=$(mktemp)
@@ -419,6 +421,7 @@ while [[ ! "$day" > "$WEEK_END" ]]; do
       -not -path "*/node_modules/*" \
       -not -path "*/target*/*" \
       -not -path "*/.worktrees/*" \
+      -not -path "${REPO_PATHS[$i]}/.claude/worktrees/*" \
       -newer "$refStart" \
       ! -newer "$refEnd" \
       -type f \( -name "*.java" -o -name "*.ts" -o -name "*.tsx" -o -name "*.html" -o -name "*.groovy" \

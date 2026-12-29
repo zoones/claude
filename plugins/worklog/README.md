@@ -83,7 +83,7 @@ the scripts know none. `wl config` shows what applies, or prints this example wh
 | `…shares` | /worktime | how the category fans out to the scopes |
 | `…describe`, `default` | /worktime | what belongs there; the fallback category |
 | `…keywords` | /worktime | commit subjects naming one of these words are tagged with the category |
-| `author`, `repos` | /worktime | whose commits, in which repos (`pathHints` tag files, `name` tags the rest, `buildLogs` globs); without `repos` the current repo |
+| `author`, `repos` | /worktime | whose commits, in which repos (`pathHints` tag files, `name` tags the rest, `buildLogs` globs); without `repos` the current repo. Sessions in git worktrees under a repo's `.claude/worktrees` count for it without an entry of their own; a worktree elsewhere needs one |
 | `rounding` | /worktime | booking granularity and where the leftover quarter-hour goes |
 | `activityTypes`, `defaultActivityType` | wl, status line, /worktime | optional: one letter per activity type of the instance, e.g. `{ "D": "DEVELOPMENT", "C": "CONSULTING" }`, and the letter an entry without one is of. `wl acme/c` logs consulting; the status line shows `ACME-C` / `ACME-D`; /worktime pushes the type's id as `activityType` |
 | `vpn` | /worktime | VPN sessions from [Drawbridge](https://gitlab.com/zoones.net/oss/drawbridge)'s worktime log: `logDir` (default: Drawbridge's own folder) and `profiles` — VPN name glob (case-insensitive) or VPN id → category, e.g. `{ "Acme*": "ACME" }` |

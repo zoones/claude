@@ -152,7 +152,8 @@ Rules for synthesis:
       classification goes into the assumptions list for correction.
 - **PRESENCE beats every other anchor — the user's own keystrokes.** Claude session transcripts live in
   `~/.claude/projects/<project folder>/*.jsonl` — one folder per repo of the configuration (its path with `/` and
-  `.` turned into `-`: `/home/me/projects/app` → `-home-me-projects-app`); each line has a `timestamp`, and a line
+  `.` turned into `-`: `/home/me/projects/app` → `-home-me-projects-app`) plus one per git worktree in its
+  `.claude/worktrees` (`-home-me-projects-app--claude-worktrees-<name>`); each line has a `timestamp`, and a line
   with `type == "user"`, no `toolUseResult` and textual content is a message the PERSON typed. Antigravity CLI
   transcripts live in `~/.gemini/antigravity-cli/brain/<conversation-id>/.system_generated/logs/transcript.jsonl`,
   where lines with `type == "USER_INPUT"` and `source == "USER_EXPLICIT"` carry `created_at`. Everything else in
@@ -166,11 +167,13 @@ Rules for synthesis:
   from collections import defaultdict
   from datetime import datetime
   LOCAL=datetime.now().astimezone().tzinfo; byday=defaultdict(list)
-  # the transcripts of every repo in the worklog configuration (else of the current directory)
+  # the transcripts of every repo in the worklog configuration (else of the current directory) and of the git
+  # worktrees in its .claude/worktrees, those removed since included
   cfg=os.path.expanduser(os.environ.get("WL_CONFIG","~/.claude/worklog/config.json"))
   cfg_data=json.load(open(cfg)) if os.path.exists(cfg) else {}
   repos=[os.path.realpath(os.path.expanduser(r["path"])) for r in (cfg_data.get("repos") or [])] or [os.path.realpath(os.getcwd())]
-  dirs=[os.path.expanduser("~/.claude/projects/"+re.sub(r"[/.]","-",p)) for p in repos]
+  own=[os.path.expanduser("~/.claude/projects/"+re.sub(r"[/.]","-",p)) for p in repos]
+  dirs=sorted({d for o in own for d in [o,*glob.glob(o+"--claude-worktrees-*")]})
   for f in [f for d in dirs for f in glob.glob(d+"/*.jsonl")]:
       for line in open(f):
           try: d=json.loads(line)

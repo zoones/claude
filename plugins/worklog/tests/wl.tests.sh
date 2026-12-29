@@ -1016,6 +1016,62 @@ agyShimOut=$(HOME="$agyHome" env -u CLAUDE_PLUGIN_ROOT PLUGIN_ROOT="${BIN%/bin}"
 check "wl-shims honors PLUGIN_ROOT" "yes" "$([ -x "$agyHome/.claude/worklog/bin/wl" ] && echo yes || echo no)"
 check "wl-shims emits {} with --json" "{}" "$agyShimOut"
 
+# ---------------------------------------------------------------------------
+# /worktime and git worktrees below a configured repo (.claude/worktrees)
+# ---------------------------------------------------------------------------
+echo
+echo "── /worktime with git worktrees ──"
+wtHome="$tmp/wt-home"
+mkdir -p "$wtHome/app"
+wtHome=$(cd "$wtHome" && pwd -P)
+wtRepo="$wtHome/app"
+git -C "$wtRepo" init -q
+git -C "$wtRepo" -c user.name=t -c user.email=t@t commit -q --allow-empty -m "init"
+wtConfig="$tmp/wt-config.json"
+printf '{ "author": "t", "log": "%s", "repos": [{ "path": "~/app", "name": "APP" }] }\n' "$tmp/wt.log" > "$wtConfig"
+
+# Section 7 of gather-worktime.sh: a worktree's checkout writes every source file on the day it is made.
+# A day nobody books, so that the report in /tmp cannot be a real one.
+mkdir -p "$wtRepo/src" "$wtRepo/.claude/worktrees/feature/src"
+for wtFile in src/A.java .claude/worktrees/feature/src/A.java .claude/worktrees/feature/src/B.java; do
+  touch -t 200103051200 "$wtRepo/$wtFile"
+done
+gather() { HOME="$wtHome" WL_CONFIG="$wtConfig" "$BIN/gather-worktime.sh" 2001-03-05 2001-03-05 2>&1; }
+check "a worktree's files are not modified files of the repo" "yes" "$(contains "$(gather)" "APP: 1 source files modified")"
+check "scanning the worktree itself still counts them" "yes" \
+  "$(contains "$(REPO_DIR="$wtRepo/.claude/worktrees/feature" gather)" "feature: 2 source files modified")"
+sed 's#~/app#~/app/#' "$wtConfig" > "$tmp/wt-slash.json"
+check "a trailing slash in the configured path changes nothing" "yes" \
+  "$(contains "$(HOME="$wtHome" WL_CONFIG="$tmp/wt-slash.json" "$BIN/gather-worktime.sh" 2001-03-05 2001-03-05 2>&1)" "APP: 1 source files modified")"
+rm -f /tmp/worktime-2001-W10.txt
+
+# The keystroke script of the worktime skill, run as it stands in SKILL.md.
+keystrokes() {
+  awk "/<<'PY'/ {on=1; next} on && /^  PY\$/ {exit} on" "$BIN/../skills/worktime/SKILL.md" | sed 's/^  //' > "$tmp/keystrokes.py"
+  (cd "$1" && TZ=Europe/Vienna HOME="$wtHome" WL_CONFIG="$2" WL_LOG="$tmp/wt.log" python3 "$tmp/keystrokes.py" 2>&1)
+}
+typed() {  # typed <folder a session ran in> <timestamp>
+  local dir
+  dir="$wtHome/.claude/projects/$(printf '%s' "$1" | sed 's/[/.]/-/g')"
+  mkdir -p "$dir"
+  printf '{"type":"user","timestamp":"%s","message":{"content":"hi"}}\n' "$2" >> "$dir/s.jsonl"
+}
+typed "$wtRepo" 2026-11-02T08:00:00Z
+typed "$wtRepo/.claude/worktrees/feature" 2026-11-02T09:00:00Z
+typed "$wtRepo/.claude/worktrees/removed-since" 2026-11-02T10:00:00Z   # no such folder any more
+typed "$wtHome/app-other" 2026-11-02T15:00:00Z                         # another project, not configured
+out=$(keystrokes "$wtHome" "$wtConfig")
+check "keystrokes in worktrees count for the configured repo, removed worktrees included" "yes" \
+  "$(contains "$out" "2026-11-02 Mon 09:00-11:00    3 inputs")"
+
+printf '{ "repos": [{ "path": "~/app" }, { "path": "~/app/.claude/worktrees/feature" }] }\n' > "$wtConfig"
+out=$(keystrokes "$wtHome" "$wtConfig")
+check "a worktree listed on its own as well is not counted twice" "yes" "$(contains "$out" "   3 inputs")"
+
+mkdir -p "$wtRepo/.claude/worktrees/feature"
+out=$(keystrokes "$wtRepo/.claude/worktrees/feature" "$tmp/none.json")
+check "without a configuration the current worktree is read" "yes" "$(contains "$out" "10:00-10:00    1 inputs")"
+
 echo
 if [ "$fail" -eq 0 ]; then
   echo "Result: $pass passed"
