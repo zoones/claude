@@ -12,16 +12,23 @@ ASK="$(cd "$(dirname "${BASH_SOURCE[0]}")/../bin" && pwd)/ask-agy"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 export ASK_AGY_STATE="$tmp/state"
+unset ASK_AGY_TIMEOUT
 mkdir -p "$tmp/bin" "$tmp/proj" "$tmp/other"
 
 # Stub: writes its arguments to $tmp/args (one per line) and prints $tmp/reply; when resuming a
 # conversation and $tmp/reply-resume exists, prints that instead. Every call is counted in $tmp/calls.
+# With $tmp/hold present it stops after the first 3 lines until that file is gone.
 cat >"$tmp/bin/agy" <<STUB
 #!/usr/bin/env bash
 printf '%s\n' "\$@" > "$tmp/args"
 echo x >> "$tmp/calls"
 if printf '%s\n' "\$@" | grep -qx -- --conversation && [ -f "$tmp/reply-resume" ]; then
   cat "$tmp/reply-resume"
+elif [ -f "$tmp/hold" ]; then
+  head -3 "$tmp/reply"
+  n=0
+  while [ -f "$tmp/hold" ] && [ \$n -lt 100 ]; do sleep 0.1; n=\$((n + 1)); done
+  tail -n +4 "$tmp/reply"
 else
   cat "$tmp/reply"
 fi
@@ -182,6 +189,116 @@ rm -f "$tmp/reply-resume"
 # 18. The state directory is private, the transcript names topic and conversation.
 check "state dir private" 700 "$(stat -f %Lp "$ASK_AGY_STATE" 2>/dev/null || stat -c %a "$ASK_AGY_STATE")"
 check "transcript heading" yes "$(grep -qE '^## .* · review · conv-review$' "$ASK_AGY_STATE"/*.md && echo yes || echo no)"
+
+# 19. Time limit: 600s by default, the variable changes it, the option wins over the variable.
+limit() { grep -A1 -xF -- --print-timeout "$tmp/args" | tail -1; }
+yesno() { "$@" && echo yes || echo no; }
+reply conv-6 "Ok."
+(cd "$tmp/proj" && "$ASK" "Hi") >/dev/null
+check "default time limit" 600s "$(limit)"
+(cd "$tmp/proj" && ASK_AGY_TIMEOUT=20m "$ASK" "Hi") >/dev/null
+check "ASK_AGY_TIMEOUT" 20m "$(limit)"
+(cd "$tmp/proj" && ASK_AGY_TIMEOUT=20m "$ASK" --timeout 1h "Hi") >/dev/null
+check "--timeout wins" 1h "$(limit)"
+(cd "$tmp/proj" && ASK_AGY_TIMEOUT=bad "$ASK" --timeout=90s "Hi") >/dev/null
+check "--timeout= wins over a bad variable" 90s "$(limit)"
+rm -f "$tmp/calls"
+for bad in "" 0 0s 10 1h30m 1.5h -5s 5d abc "5 m" 999999999h; do
+  (cd "$tmp/proj" && "$ASK" --timeout "$bad" "Hi" >/dev/null 2>"$tmp/err")
+  check "timeout '$bad' exits 2" 2 $?
+  check "timeout '$bad' named" yes "$(yesno grep -qF "invalid timeout \"$bad\"" "$tmp/err")"
+done
+(cd "$tmp/proj" && ASK_AGY_TIMEOUT=soon "$ASK" "Hi" >/dev/null 2>&1)
+check "bad ASK_AGY_TIMEOUT exits 2" 2 $?
+check "bad timeout: agy not called" no "$(yesno test -e "$tmp/calls")"
+
+# 20. --progress: the file grows while agy works, is private, and ends with the outcome. The event
+# shapes are those of agy 1.6.7.
+step() { jq -cn --argjson u "$1" '{event:"step_update",step_update:$u}'; }
+prog="$tmp/progress.log"
+{
+  printf '%s\n' '{"event":"init","conversation_id":"conv-p","init":{"tools":[]}}'
+  step '{"step_type":"tool","state":"ACTIVE","tool_name":"read_file","tool_info":{"parameters":{"Path":"/x/calc.py"}}}'
+  step '{"step_type":"agent_response","state":"ACTIVE","text_delta":"First part"}'
+  echo '{not json'
+  step '{"step_type":"tool","state":"ERROR","tool_name":"run_command","tool_info":{"error":{"message":"denied\nhere"}}}'
+  step '{"step_type":"agent_response","state":"ACTIVE","text_delta":"Second part"}'
+  jq -cn '{event:"result",result:{conversation_id:"conv-p",status:"SUCCESS",response:"Whole answer."}}'
+} >"$tmp/reply"
+echo "old content" >"$prog"
+chmod 644 "$prog"
+touch "$tmp/hold"
+(cd "$tmp/proj" && "$ASK" --new --progress "$prog" "Hi" >"$tmp/out" 2>"$tmp/err") &
+pid=$!
+n=0
+while ! grep -q 'First part' "$prog" && [ $n -lt 80 ]; do sleep 0.1; n=$((n + 1)); done
+check "progress: text there during the run" yes "$(yesno grep -qx 'First part' "$prog")"
+check "progress: tool call there during the run" yes "$(yesno grep -qE '^\[[0-9:]{8}\] read_file /x/calc.py$' "$prog")"
+check "progress: still running" yes "$(yesno kill -0 "$pid")"
+check "progress: no outcome yet" no "$(yesno grep -qF '===' "$prog")"
+rm -f "$tmp/hold"
+wait "$pid"
+check "progress: exit 0" 0 $?
+check "progress: answer on stdout as usual" "Whole answer." "$(head -1 "$tmp/out")"
+check "progress: tool error on one line" yes "$(yesno grep -qE '^\[[0-9:]{8}\] run_command error: denied here$' "$prog")"
+check "progress: ends with success" yes "$(tail -1 "$prog" | grep -qE '^\[[0-9:]{8}\] === ask-agy: SUCCESS$' && echo yes || echo no)"
+check "progress: old content gone" no "$(yesno grep -q 'old content' "$prog")"
+check "progress: private" 600 "$(stat -f %Lp "$prog" 2>/dev/null || stat -c %a "$prog")"
+check "progress: still plan mode" plan "$(grep -A1 -xF -- --mode "$tmp/args" | tail -1)"
+
+# 21. A progress path that cannot be written stops before agy is called.
+rm -f "$tmp/calls"
+for bad in "$tmp/nope/p.log" "$tmp/proj" /dev/null; do
+  (cd "$tmp/proj" && "$ASK" --progress "$bad" "Hi" >/dev/null 2>&1)
+  check "progress path $bad exits 2" 2 $?
+done
+check "bad progress path: agy not called" no "$(yesno test -e "$tmp/calls")"
+
+# 22. The retry after a stale conversation works with --progress, with one outcome at the end.
+printf '%s\n' '{"event":"result","result":{"conversation_id":"conv-p","status":"ERROR","response":"","error":"conversation \"conv-p\" not found"}}' >"$tmp/reply-resume"
+reply conv-q "Fresh again."
+out=$(cd "$tmp/proj" && "$ASK" --progress="$prog" "Hi")
+check "progress retry: exit 0" 0 $?
+check "progress retry: answer" yes "$(grep -qxF 'Fresh again.' <<<"$out" && echo yes || echo no)"
+check "progress retry: noted" yes "$(yesno grep -qF 'no longer knows conversation conv-p' "$prog")"
+check "progress retry: one outcome" 1 "$(grep -cF '===' "$prog")"
+rm -f "$tmp/reply-resume"
+
+# 23. Time limit reached: the partial answer is kept, marked, and the conversation continues.
+timed_out='{"event":"result","result":{"conversation_id":"conv-t","status":"ERROR","response":"Half an ans","error":"print timeout after 1s with the turn still in progress; the response is partial"}}'
+printf '%s\n' '{"event":"init","conversation_id":"conv-t"}' "$timed_out" >"$tmp/reply"
+out=$(cd "$tmp/proj" && "$ASK" --new --progress "$prog" "Long job" 2>"$tmp/err")
+check "timeout: exit 1" 1 $?
+check "timeout: marked on the first line" yes "$(head -1 <<<"$out" | grep -qF 'INCOMPLETE ANSWER' && echo yes || echo no)"
+check "timeout: partial answer on stdout" yes "$(grep -qxF 'Half an ans' <<<"$out" && echo yes || echo no)"
+check "timeout: error on stderr" yes "$(yesno grep -qF 'ended with status ERROR: print timeout' "$tmp/err")"
+check "timeout: in the transcript, marked" yes "$(grep -A2 -F '**agy (INCOMPLETE' "$ASK_AGY_STATE"/*.md | grep -qF 'Half an ans' && echo yes || echo no)"
+check "timeout: progress ends with failure" yes "$(tail -1 "$prog" | grep -qF '=== ask-agy: FAILED: agy ended with status ERROR: print timeout' && echo yes || echo no)"
+reply conv-t "The rest."
+(cd "$tmp/proj" && "$ASK" "Go on") >/dev/null
+check "timeout: follow-up continues" conv-t "$(grep -A1 -xF -- --conversation "$tmp/args" | tail -1)"
+
+# 24. agy dies without a result event: text and conversation come from the events.
+{
+  printf '%s\n' '{"event":"init","conversation_id":"conv-k"}'
+  step '{"step_type":"agent_response","state":"ACTIVE","text_delta":"Cut "}'
+  step '{"step_type":"agent_response","state":"ACTIVE","text_delta":"off"}'
+} >"$tmp/reply"
+out=$(cd "$tmp/proj" && "$ASK" --new "Long job" 2>"$tmp/err")
+check "died: exit 1" 1 $?
+check "died: text rescued" yes "$(grep -qxF 'Cut off' <<<"$out" && echo yes || echo no)"
+check "died: conversation kept" yes "$(yesno grep -qx conv-k "$ASK_AGY_STATE"/*.default.conv)"
+
+# 25. ask-agy itself is terminated: the progress file still gets its last line.
+touch "$tmp/hold"
+(cd "$tmp/proj" && exec "$ASK" --new --progress "$prog" "Hi" >/dev/null 2>&1) &
+pid=$!
+n=0
+while ! grep -q 'Cut off' "$prog" && [ $n -lt 80 ]; do sleep 0.1; n=$((n + 1)); done
+kill "$pid"
+rm -f "$tmp/hold"
+wait "$pid" 2>/dev/null
+check "terminated: outcome written" yes "$(yesno grep -qF '=== ask-agy: FAILED: interrupted' "$prog")"
 
 printf '%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

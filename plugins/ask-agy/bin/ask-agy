@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # ask-agy — ask agy (the Antigravity CLI) for a second opinion, read-only.
 #
-#   ask-agy [--new] [--topic NAME] [--add-dir DIR]... [--] "question"
+#   ask-agy [--new] [--topic NAME] [--add-dir DIR]... [--timeout DURATION] [--progress FILE]
+#           [--] "question"
 #
 # Run it in the project directory agy should read. agy runs headless (-p) in plan mode, and plan
 # mode is what keeps it read-only: it denies file writes and shell commands. Without --mode plan,
@@ -12,9 +13,16 @@
 # continue the same agy conversation; --new starts a fresh one. A saved conversation agy no longer
 # knows is dropped and the question asked again in a fresh one. A transcript of every question and
 # answer is appended to a Markdown file next to it (ASK_AGY_STATE, default ~/.cache/ask-agy).
+# --timeout (or ASK_AGY_TIMEOUT; the option wins) is agy's time limit: 90s, 30m, 1h; default 600s.
+# 0, which agy takes as "no limit", is refused: a run that hangs would never end or report.
+# --progress overwrites FILE and writes there, while agy works, what it does and the answer so far;
+# the last line is "=== ask-agy: SUCCESS" or "=== ask-agy: FAILED: reason".
+# When agy fails or runs out of time, the part of the answer it had written goes to stdout and the
+# transcript, marked INCOMPLETE, and the exit code is 1. The conversation is kept: agy continues it
+# and knows the question and what it read, but not the text it had written (tested).
 set -uo pipefail
 
-usage() { echo "usage: ask-agy [--new] [--topic NAME] [--add-dir DIR]... [--] \"question\"" >&2; exit 2; }
+usage() { echo "usage: ask-agy [--new] [--topic NAME] [--add-dir DIR]... [--timeout DURATION] [--progress FILE] [--] \"question\"" >&2; exit 2; }
 add_dir() {
   [[ -d "${1:-}" ]] || { echo "ask-agy: --add-dir needs an existing directory" >&2; exit 2; }
   dirs+=(--add-dir "$1")
@@ -23,6 +31,8 @@ add_dir() {
 new=0
 topic=default
 dirs=()
+timeout="${ASK_AGY_TIMEOUT:-600s}"
+progress=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --new) new=1; shift ;;
@@ -30,12 +40,20 @@ while [[ $# -gt 0 ]]; do
     --topic=*) topic="${1#--topic=}"; shift ;;
     --add-dir) [[ $# -ge 2 ]] || usage; add_dir "$2"; shift 2 ;;
     --add-dir=*) add_dir "${1#--add-dir=}"; shift ;;
+    --timeout) [[ $# -ge 2 ]] || usage; timeout="$2"; shift 2 ;;
+    --timeout=*) timeout="${1#--timeout=}"; shift ;;
+    --progress) [[ -n "${2:-}" ]] || usage; progress="$2"; shift 2 ;;
+    --progress=*) progress="${1#--progress=}"; [[ -n "$progress" ]] || usage; shift ;;
     --) shift; break ;;
     -*) echo "ask-agy: unknown option: $1" >&2; usage ;;
     *) break ;;
   esac
 done
 [[ "$topic" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "ask-agy: --topic takes letters, digits, . _ -" >&2; exit 2; }
+[[ "$timeout" =~ ^[1-9][0-9]{0,4}[smh]$ ]] || {
+  echo "ask-agy: invalid timeout \"$timeout\" (--timeout or ASK_AGY_TIMEOUT): use e.g. 90s, 30m or 1h, not 0" >&2
+  exit 2
+}
 question="$*"
 [[ -n "$question" ]] || usage
 command -v agy >/dev/null || { echo "ask-agy: agy is not installed" >&2; exit 2; }
@@ -62,18 +80,78 @@ commands. Read files where you need to. Answer in text only, and give proposed c
 Say plainly where you disagree or see a risk. Answer in the language of the question."
 
 errf="$(mktemp "${TMPDIR:-/tmp}/ask-agy.XXXXXX")"
-trap 'rm -f "$errf"' EXIT
+rawf="$(mktemp "${TMPDIR:-/tmp}/ask-agy.XXXXXX")"
+outcome="FAILED: interrupted" # what the progress file ends with, unless set otherwise below
+finish() {
+  [[ -n "$progress" ]] && progress_line "=== ask-agy: $outcome"
+  rm -f "$errf" "$rawf"
+}
+progress_line() { # text — on a line of its own, even when the answer so far stops mid-line
+  [[ -n "$(tail -c 1 <"$progress")" ]] && echo >>"$progress"
+  printf '[%s] %s\n' "$(date '+%H:%M:%S')" "$(tr '\n' ' ' <<<"$1" | sed 's/ *$//')" >>"$progress"
+}
+
+if [[ -n "$progress" ]]; then
+  # It may hold project content, so it is made private before anything is written to it.
+  if [[ -e "$progress" && ! -f "$progress" ]] \
+    || ! (umask 077 && : >>"$progress" && chmod -- 600 "$progress" && : >"$progress") 2>/dev/null; then
+    rm -f "$errf" "$rawf"
+    echo "ask-agy: cannot write the progress file $progress" >&2
+    exit 2
+  fi
+fi
+trap finish EXIT
+
+# agy's events (stdin) as readable text: a line per tool call, the answer's text as it arrives.
+show_progress() {
+  jq -nRrj --unbuffered --arg root "$project/" '
+    def short: tostring | gsub("\\s+"; " ") | if length > 200 then .[:200] + "…" else . end;
+    def line($text): (if .intext then "\n" else "" end)
+      + "[" + (now | strflocaltime("%H:%M:%S")) + "] " + $text + "\n";
+    foreach inputs as $raw ({intext: false, out: ""};
+      .out = ""
+      | (try ($raw | fromjson) catch null) as $e
+      | . as $s
+      | try (
+          if ($e | type) != "object" then .
+          elif $e.event == "init" then
+            .out = line("agy started, conversation \($e.conversation_id)") | .intext = false
+          elif $e.event != "step_update" then .
+          else $e.step_update as $u
+            | if $u.step_type == "tool" then
+                ([$u.tool_info.parameters // {} | .[] | tostring] | join(" ") | split($root) | join("") | short) as $args
+                | ($u.tool_info.error.message // $u.tool_info.output // "" | short) as $res
+                | .out = line(($u.tool_name // "tool") + " "
+                    + (if $u.state == "ACTIVE" then $args
+                       else ($u.state | tostring | ascii_downcase) + (if $res == "" then "" else ": " + $res end) end))
+                | .intext = false
+              elif $u.step_type == "agent_response" and ($u.text_delta // "") != "" then
+                .out = (if .intext then "" else line("agy answers:") end) + $u.text_delta
+                | .intext = ($u.text_delta | endswith("\n") | not) or $u.state == "ACTIVE"
+              else . end
+          end
+        ) catch ($s);
+      .out)' >>"$progress" 2>/dev/null
+  cat >/dev/null # if jq stopped early, keep reading so that agy is not cut off
+}
 
 ask() { # [conversation id] — sets raw, err, result
-  local args=(--mode plan --output-format stream-json --print-timeout 600s ${dirs[@]+"${dirs[@]}"})
+  local args=(--mode plan --output-format stream-json --print-timeout "$timeout" ${dirs[@]+"${dirs[@]}"})
   [[ -n "${1:-}" ]] && args+=(--conversation "$1")
-  raw="$(agy "${args[@]}" -p "$preamble
+  args+=(-p "$preamble
 
-$question" 2>"$errf")"
+$question")
+  if [[ -n "$progress" ]]; then
+    agy "${args[@]}" 2>"$errf" | tee "$rawf" | show_progress
+  else
+    agy "${args[@]}" 2>"$errf" >"$rawf"
+  fi
+  raw="$(cat "$rawf")"
   err="$(cat "$errf")"
   # One JSON object per line; anything else (log lines, even ones starting with "{") is skipped.
-  result="$(printf '%s\n' "$raw" | jq -Rc 'fromjson? | select(type == "object" and .event == "result") | .result' 2>/dev/null | tail -1)"
+  result="$(events 'select(.event == "result") | .result' | tail -1)"
 }
+events() { printf '%s\n' "$raw" | jq -Rc "fromjson? | select(type == \"object\") | $1" 2>/dev/null; }
 field() { jq -r "$1 // empty" <<<"$result" 2>/dev/null; }
 
 prev=""
@@ -85,37 +163,69 @@ if [[ -n "$prev" && "$(field .status)" != "SUCCESS" ]] \
   && grep -qiE 'conversation.*not found' <<<"$(field .error)"; then
   rm -f "$convf"
   note="[ask-agy] agy no longer knows conversation $prev; asked in a fresh one."
+  [[ -n "$progress" ]] && progress_line "$note"
   ask ""
 fi
 
-if [[ -z "$result" ]]; then
-  echo "ask-agy: agy returned no result. Its last output:" >&2
-  printf '%s\n%s\n' "$err" "$raw" | grep -v '^$' | tail -20 >&2
-  exit 1
-fi
-status="$(field .status)"
-if [[ "$status" != "SUCCESS" ]]; then
-  printf 'ask-agy: agy ended with status %s: %s\n' "${status:-?}" "$(field .error)" >&2
-  exit 1
-fi
+save_conv() {
+  local tmpconv
+  [[ -n "$conv" ]] || return 0
+  tmpconv="$(mktemp "$state/.conv.XXXXXX")" && printf '%s\n' "$conv" >"$tmpconv" && mv -f "$tmpconv" "$convf"
+}
+log_answer() { # label, answer
+  local entry
+  entry="$(printf '\n## %s · %s · %s\n\n**Question:**\n\n%s\n\n**%s:**\n\n%s\n' \
+    "$(date '+%Y-%m-%d %H:%M')" "$topic" "${conv:-?}" "$question" "$1" "$2")"
+  [[ -n "$denied" ]] && entry+="$(printf '\n\n_Denied actions: %s_' "$denied")"
+  printf '%s\n' "$entry" >>"$logf"
+}
+print_denied() {
+  [[ -n "$denied" ]] || return 0
+  printf '\n[ask-agy] agy tried something that was denied (%s). A denial ends its turn, so the answer may be cut short: ask again, narrower, for text only.\n' "$denied"
+}
 
 conv="$(field .conversation_id)"
-if [[ -n "$conv" ]]; then
-  tmpconv="$(mktemp "$state/.conv.XXXXXX")" && printf '%s\n' "$conv" >"$tmpconv" && mv -f "$tmpconv" "$convf"
-fi
 answer="$(field .response)"
 denied="$(jq -r '[.denied_actions[]? | (.display_name // .action // "unknown")] | unique | join(", ")' <<<"$result")"
 
-entry="$(printf '\n## %s · %s · %s\n\n**Question:**\n\n%s\n\n**agy:**\n\n%s\n' \
-  "$(date '+%Y-%m-%d %H:%M')" "$topic" "${conv:-?}" "$question" "$answer")"
-[[ -n "$denied" ]] && entry+="$(printf '\n\n_Denied actions: %s_' "$denied")"
-printf '%s\n' "$entry" >>"$logf"
+status="$(field .status)"
+if [[ "$status" != "SUCCESS" ]]; then
+  if [[ -z "$result" ]]; then
+    reason="agy returned no result"
+    echo "ask-agy: agy returned no result. Its last output:" >&2
+    printf '%s\n%s\n' "$err" "$raw" | grep -v '^$' | tail -20 >&2
+  else
+    reason="agy ended with status ${status:-?}: $(field .error)"
+    printf 'ask-agy: %s\n' "$reason" >&2
+  fi
+  outcome="FAILED: $reason"
+  # Without a (complete) result, the events still tell the conversation and the text so far.
+  [[ -n "$conv" ]] || conv="$(events '.conversation_id // empty' | jq -r . | head -1)"
+  [[ -n "$answer" ]] || answer="$(events '.step_update | select(.step_type == "agent_response") | .text_delta // empty' | jq -j .)"
+  # A conversation agy does not know cannot be continued.
+  grep -qiE 'conversation.*not found' <<<"$(field .error)" && conv=""
+  save_conv
+  if [[ -n "$answer" ]]; then
+    log_answer "agy (INCOMPLETE, $reason)" "$answer"
+    [[ -n "$note" ]] && printf '%s\n\n' "$note"
+    printf '[ask-agy] INCOMPLETE ANSWER: %s. What agy had written until then:\n\n%s\n' "$reason" "$answer"
+    print_denied
+    printf '\n[ask-agy] INCOMPLETE ANSWER ends here · conversation %s · transcript %s\n' "${conv:-?}" "$logf"
+  fi
+  if [[ -n "$conv" ]]; then
+    printf 'ask-agy: conversation %s is kept; a follow-up continues it%s\n' "$conv" \
+      "${answer:+, but agy does not remember the text of its unfinished answer}" >&2
+  fi
+  exit 1
+fi
+
+save_conv
+log_answer agy "$answer"
 
 [[ -n "$note" ]] && printf '%s\n\n' "$note"
 printf '%s\n' "$answer"
-if [[ -n "$denied" ]]; then
-  printf '\n[ask-agy] agy tried something that was denied (%s). A denial ends its turn, so the answer may be cut short: ask again, narrower, for text only.\n' "$denied"
-fi
+print_denied
 [[ -z "$answer" ]] && printf '[ask-agy] empty answer\n'
 printf '\n[ask-agy] conversation %s · transcript %s\n' "$conv" "$logf"
+outcome=SUCCESS
 exit 0

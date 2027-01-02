@@ -44,9 +44,24 @@ Follow-up questions continue the same agy conversation, one per project director
 `/ask-agy --new …` starts a fresh one. Every question and answer is appended to a Markdown
 transcript in `~/.cache/ask-agy/` (override with `ASK_AGY_STATE`).
 
+## Long answers
+
+agy is stopped after 10 minutes. `--timeout 30m` (or `ASK_AGY_TIMEOUT=30m`; the option wins) gives it
+longer: seconds, minutes or hours, as in `90s`, `30m`, `1h`. 0 is refused, because a run that hangs
+would then never end.
+
+`--progress FILE` overwrites FILE and writes there, while agy works, which files it reads and the
+answer so far, for `tail -f` or a look in between. Only you can read the file. Its last line is
+`=== ask-agy: SUCCESS` or `=== ask-agy: FAILED: reason`.
+
+When agy runs out of time or fails midway, what it had written is still printed and added to the
+transcript, marked as incomplete, with exit code 1. A follow-up continues that conversation: agy
+knows the question and the files it read, but not the text of the unfinished answer, so quote where
+it should go on.
+
 ## Needs
 
-`agy` (signed in) and `jq` on PATH.
+`agy` (signed in) and `jq` (1.6 or newer) on PATH.
 
 ## Test
 

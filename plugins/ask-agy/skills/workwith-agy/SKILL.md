@@ -17,7 +17,9 @@ conversation and name it in one sentence.
 
 Tell the user in one line before each round what you are asking agy, so they can step in. Call
 `ask-agy --topic work --add-dir <scratchpad> …` every time (its own conversation, and agy may read
-the scratchpad), in the background when it may take longer than about 30 seconds.
+the scratchpad), in the background when it may take longer than about 30 seconds. For a round that
+may take many minutes add `--timeout 30m --progress <scratchpad>/agy.log`; that file shows how far
+agy is.
 
 1. **Groundwork (Claude).** agy cannot run commands, so collect what needs one yourself: test
    output, `git log`, logs, query results, the diff. Write it to one file in the scratchpad

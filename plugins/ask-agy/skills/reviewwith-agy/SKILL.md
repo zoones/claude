@@ -37,7 +37,8 @@ one conversation: `--new` for the first part only.
 ## 2. Independent reviews
 
 - Tell the user in one line that agy is reviewing, then start it in the background:
-  `ask-agy --new --topic review --add-dir <scratchpad> "Review the change in <path>/review.diff, context in <path>/review-context.md. Report bugs, risks and missing cases, each with file:line, why it is wrong and a concrete failing case. Rank by severity. No style remarks unless they hide a bug."`
+  `ask-agy --new --topic review --timeout 30m --progress <scratchpad>/agy.log --add-dir <scratchpad> "Review the change in <path>/review.diff, context in <path>/review-context.md. Report bugs, risks and missing cases, each with file:line, why it is wrong and a concrete failing case. Rank by severity. No style remarks unless they hide a bug."`
+  The progress file shows how far agy is, if the user asks.
 - Meanwhile review the diff yourself, the same way, without waiting for agy's list. Write your
   findings down before you read agy's.
 
